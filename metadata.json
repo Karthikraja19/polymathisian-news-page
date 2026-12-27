@@ -1,0 +1,6 @@
+{
+  "name": "POLYMATHISIAN",
+  "description": "One Intelligence. Every Perspective. AI-powered autonomous newsroom and intelligence platform covering global finance, technology, and business.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

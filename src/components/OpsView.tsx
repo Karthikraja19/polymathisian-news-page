@@ -1,0 +1,335 @@
+import { useState } from "react";
+import { ArrowUpRight, Check, Copy, RefreshCw } from "lucide-react";
+import type {
+  AgentExecutionLog,
+  AgentManifest,
+  FeedStatus,
+  FetchLog,
+  NewsroomStats,
+} from "../lib/types";
+import { formatUtcTimestamp } from "../lib/format";
+
+interface OpsViewProps {
+  agents: AgentManifest[];
+  agentLogs: AgentExecutionLog[];
+  feeds: FeedStatus[];
+  fetchLogs: FetchLog[];
+  stats: NewsroomStats;
+  isFetching: boolean;
+  onFetchNow: (force?: boolean) => void;
+}
+
+const CONDA_SETUP = `& "C:\\Users\\karth\\miniconda3\\Scripts\\conda.exe" create -n newsroom python=3.12 -y
+& "C:\\Users\\karth\\miniconda3\\Scripts\\activate.bat" newsroom
+python -m pip install --upgrade pip
+python -m pip install fastapi uvicorn langgraph feedparser httpx apscheduler google-genai python-dotenv`;
+
+export function OpsView({
+  agents,
+  agentLogs,
+  feeds,
+  fetchLogs,
+  stats,
+  isFetching,
+  onFetchNow,
+}: OpsViewProps) {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = async () => {
+    await navigator.clipboard.writeText(CONDA_SETUP);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1800);
+  };
+
+  return (
+    <div className="space-y-10">
+      <div className="flex flex-col justify-between gap-4 border-b border-rule pb-8 sm:flex-row sm:items-end">
+        <div>
+          <p className="text-xs font-medium text-ink-muted">
+            Operations · Registry, Telemetry &amp; Circuit Breakers
+          </p>
+          <h1 className="mt-2 font-serif text-3xl font-semibold text-ink">
+            Agents &amp; Source Infrastructure
+          </h1>
+          <p className="mt-2 max-w-[64ch] text-[15px] leading-relaxed text-ink-muted">
+            Monitor the declarative 7-agent registry, real execution telemetry, approved 3-niche
+            RSS sources, and automatic 30-minute ingestion sweeps.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => onFetchNow(true)}
+          disabled={isFetching}
+          className="inline-flex cursor-pointer items-center gap-2 rounded-md bg-lapis px-4 py-2.5 text-xs font-medium text-white whitespace-nowrap shrink-0 hover:bg-lapis-hover disabled:opacity-70"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${isFetching ? "animate-spin" : ""}`} />
+          {isFetching ? "Fetching..." : "Force Full Sweep"}
+        </button>
+      </div>
+
+      {/* Declarative Agent Registry */}
+      <section className="space-y-3">
+        <h2 className="font-serif text-xl font-semibold text-ink">
+          Declarative Agent Registry ({agents.length})
+        </h2>
+        <div className="overflow-x-auto rounded-lg border border-rule bg-surface">
+          <table className="w-full min-w-[780px] border-collapse text-left">
+            <thead>
+              <tr className="border-b border-rule bg-paper/60 text-xs font-medium text-ink-muted">
+                <th className="px-4 py-3">Agent</th>
+                <th className="px-4 py-3">Niche</th>
+                <th className="px-4 py-3">Model Tier</th>
+                <th className="px-4 py-3">Thinking</th>
+                <th className="px-4 py-3">Prompt</th>
+                <th className="px-4 py-3">Schedule</th>
+                <th className="px-4 py-3">Budget</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-rule text-xs">
+              {agents.map((a) => (
+                <tr key={a.id} className="hover:bg-paper/40">
+                  <td className="px-4 py-3.5">
+                    <p className="text-sm font-medium text-ink">{a.name}</p>
+                    <p className="mt-0.5 text-ink-muted">{a.description}</p>
+                  </td>
+                  <td className="px-4 py-3.5 text-ink">{a.niche}</td>
+                  <td className="px-4 py-3.5 font-mono text-cyan-accent">{a.model}</td>
+                  <td className="px-4 py-3.5 font-mono text-ink-muted">{a.thinkingLevel}</td>
+                  <td className="px-4 py-3.5 font-mono text-ink-muted">{a.promptVersion}</td>
+                  <td className="px-4 py-3.5 text-ink-muted">{a.scheduleLabel}</td>
+                  <td className="px-4 py-3.5 font-mono text-ink-muted tabular-nums">
+                    {a.tokenBudgetLabel}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Real Agent Execution Telemetry */}
+      <section className="space-y-3">
+        <h2 className="font-serif text-xl font-semibold text-ink">Agent Execution Logs</h2>
+        <div className="overflow-x-auto rounded-lg border border-rule bg-surface">
+          {agentLogs.length === 0 ? (
+            <p className="px-5 py-8 text-sm text-ink-muted">
+              No agent executions recorded yet. Trigger Auto-Brief on the Wire or run a stage in the
+              Desk to populate telemetry.
+            </p>
+          ) : (
+            <table className="w-full min-w-[740px] border-collapse text-left">
+              <thead>
+                <tr className="border-b border-rule bg-paper/60 text-xs font-medium text-ink-muted">
+                  <th className="px-4 py-3">Agent</th>
+                  <th className="px-4 py-3">Model</th>
+                  <th className="px-4 py-3">Status</th>
+                  <th className="px-4 py-3 text-right">Latency</th>
+                  <th className="px-4 py-3">Summary</th>
+                  <th className="px-4 py-3">Time</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-rule text-xs">
+                {agentLogs.map((log) => (
+                  <tr key={log.id} className="hover:bg-paper/40">
+                    <td className="px-4 py-3 font-medium text-ink">{log.agentName}</td>
+                    <td className="px-4 py-3 font-mono text-ink-muted">{log.model}</td>
+                    <td
+                      className={`px-4 py-3 font-semibold ${
+                        log.status === "ok" ? "text-forest-text" : "text-crimson"
+                      }`}
+                    >
+                      {log.status === "ok" ? "OK" : "Error"}
+                    </td>
+                    <td className="px-4 py-3 text-right font-mono text-ink tabular-nums">
+                      {(log.durationMs / 1000).toFixed(1)}s
+                    </td>
+                    <td className="px-4 py-3 text-ink-muted">
+                      {log.errorMessage ? (
+                        <span className="text-crimson">{log.errorMessage}</span>
+                      ) : (
+                        log.note
+                      )}
+                    </td>
+                    <td className="px-4 py-3 font-mono text-ink-subtle tabular-nums whitespace-nowrap">
+                      {formatUtcTimestamp(log.executedAt)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </section>
+
+      {/* Feed Health & Circuit Breakers */}
+      <section className="space-y-3">
+        <div className="flex items-baseline justify-between gap-4">
+          <h2 className="font-serif text-xl font-semibold text-ink">
+            Approved Source Feeds ({feeds.length})
+          </h2>
+          <p className="text-xs text-ink-muted tabular-nums">
+            Next scheduled sweep: {formatUtcTimestamp(stats.nextScheduledFetchAt)}
+          </p>
+        </div>
+        <div className="overflow-x-auto rounded-lg border border-rule bg-surface">
+          <table className="w-full min-w-[820px] border-collapse text-left">
+            <thead>
+              <tr className="border-b border-rule bg-paper/60 text-xs font-medium text-ink-muted">
+                <th className="px-4 py-3">Source</th>
+                <th className="px-4 py-3">Niche</th>
+                <th className="px-4 py-3">Region</th>
+                <th className="px-4 py-3 text-right">Auth</th>
+                <th className="px-4 py-3">Status</th>
+                <th className="px-4 py-3 text-right">New</th>
+                <th className="px-4 py-3 text-right">Total</th>
+                <th className="px-4 py-3">Last Checked</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-rule text-xs">
+              {feeds.map((feed) => (
+                <tr key={feed.id} className="hover:bg-paper/40">
+                  <td className="px-4 py-3.5">
+                    <a
+                      href={feed.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-sm font-medium text-ink hover:text-cyan-accent"
+                    >
+                      <span>{feed.name}</span>
+                      <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-ink-subtle" />
+                    </a>
+                    {feed.lastError && (
+                      <p className="mt-1 text-xs text-crimson">
+                        {feed.lastError}
+                        {feed.cooldownUntil
+                          ? ` · circuit open until ${formatUtcTimestamp(feed.cooldownUntil)}`
+                          : ""}
+                      </p>
+                    )}
+                  </td>
+                  <td className="px-4 py-3.5 text-ink">{feed.niche}</td>
+                  <td className="px-4 py-3.5 text-ink-muted">{feed.region}</td>
+                  <td className="px-4 py-3.5 text-right font-mono text-ink tabular-nums">
+                    {feed.authorityScore}
+                  </td>
+                  <td className="px-4 py-3.5 font-semibold">
+                    <span
+                      className={
+                        feed.lastStatus === "ok"
+                          ? "text-forest-text"
+                          : feed.lastStatus === "cooldown"
+                          ? "text-amber-ink"
+                          : feed.lastStatus === "error"
+                          ? "text-crimson"
+                          : "text-ink-subtle"
+                      }
+                    >
+                      {feed.lastStatus === "ok"
+                        ? "Healthy"
+                        : feed.lastStatus === "cooldown"
+                        ? "Cooldown"
+                        : feed.lastStatus === "error"
+                        ? "Error"
+                        : "Pending"}
+                    </span>
+                  </td>
+                  <td className="px-4 py-3.5 text-right font-mono text-ink tabular-nums">
+                    {feed.lastNewCount}
+                  </td>
+                  <td className="px-4 py-3.5 text-right font-mono text-ink tabular-nums">
+                    {feed.totalCollected}
+                  </td>
+                  <td className="px-4 py-3.5 font-mono text-ink-subtle tabular-nums whitespace-nowrap">
+                    {formatUtcTimestamp(feed.lastCheckedAt)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Collection Runs */}
+      <section className="space-y-3">
+        <h2 className="font-serif text-xl font-semibold text-ink">Ingestion Run History</h2>
+        <div className="overflow-x-auto rounded-lg border border-rule bg-surface">
+          {fetchLogs.length === 0 ? (
+            <p className="px-5 py-8 text-sm text-ink-muted">No runs logged yet.</p>
+          ) : (
+            <table className="w-full min-w-[680px] border-collapse text-left">
+              <thead>
+                <tr className="border-b border-rule bg-paper/60 text-xs font-medium text-ink-muted">
+                  <th className="px-4 py-3">Run ID</th>
+                  <th className="px-4 py-3">Trigger</th>
+                  <th className="px-4 py-3 text-right">New</th>
+                  <th className="px-4 py-3 text-right">Dupes</th>
+                  <th className="px-4 py-3 text-right">Errors</th>
+                  <th className="px-4 py-3 text-right">Skipped</th>
+                  <th className="px-4 py-3 text-right">Duration</th>
+                  <th className="px-4 py-3">Completed</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-rule text-xs">
+                {fetchLogs.map((log) => (
+                  <tr key={log.id} className="hover:bg-paper/40">
+                    <td className="px-4 py-3 font-mono text-ink-muted">{log.id}</td>
+                    <td className="px-4 py-3 capitalize text-ink">{log.trigger}</td>
+                    <td className="px-4 py-3 text-right font-mono text-ink tabular-nums">
+                      {log.newCount}
+                    </td>
+                    <td className="px-4 py-3 text-right font-mono text-ink-muted tabular-nums">
+                      {log.duplicateCount}
+                    </td>
+                    <td
+                      className={`px-4 py-3 text-right font-mono tabular-nums ${
+                        log.errorCount > 0 ? "font-semibold text-crimson" : "text-ink-muted"
+                      }`}
+                    >
+                      {log.errorCount}
+                    </td>
+                    <td className="px-4 py-3 text-right font-mono text-ink-muted tabular-nums">
+                      {log.skippedCount}
+                    </td>
+                    <td className="px-4 py-3 text-right font-mono text-ink-muted tabular-nums">
+                      {(log.durationMs / 1000).toFixed(1)}s
+                    </td>
+                    <td className="px-4 py-3 font-mono text-ink-subtle tabular-nums whitespace-nowrap">
+                      {formatUtcTimestamp(log.completedAt)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </section>
+
+      {/* Local Python Companion Reference */}
+      <section className="space-y-3 rounded-lg border border-rule bg-surface p-6">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <h2 className="font-serif text-xl font-semibold text-ink">
+              Optional Local Python / FastAPI / LangGraph Setup
+            </h2>
+            <p className="mt-1 text-sm text-ink-muted">
+              Companion commands for your Miniconda environment at{" "}
+              <span className="font-mono">C:\Users\karth\miniconda3</span>.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleCopy()}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-rule-strong bg-paper px-3 py-1.5 text-xs font-medium text-ink whitespace-nowrap hover:bg-rule/40"
+          >
+            {copied ? <Check className="h-3.5 w-3.5 text-forest-text" /> : <Copy className="h-3.5 w-3.5" />}
+            {copied ? "Copied" : "Copy PowerShell"}
+          </button>
+        </div>
+        <pre className="overflow-x-auto rounded-md border border-rule bg-paper px-4 py-3.5 font-mono text-xs leading-relaxed text-ink">
+          <code>{CONDA_SETUP}</code>
+        </pre>
+      </section>
+    </div>
+  );
+}
