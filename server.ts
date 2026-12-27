@@ -417,6 +417,15 @@ async function createServer() {
     }
 
     const note = typeof body.note === "string" ? body.note.trim().slice(0, 800) : "";
+    if (
+      (body.status === "approved" || body.status === "published") &&
+      story.status === body.status &&
+      note === (story.humanNotes || "")
+    ) {
+      res.json({ story });
+      return;
+    }
+
     const now = new Date().toISOString();
     story.status = body.status;
     story.updatedAt = now;

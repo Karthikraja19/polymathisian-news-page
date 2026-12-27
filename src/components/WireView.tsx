@@ -27,6 +27,7 @@ interface WireViewProps {
   onOpenClusterInDesk: (cluster: StoryCluster) => void;
   onOpenArticlesInDesk: (articles: Article[]) => void;
   onRunPipelineForArticles: (articles: Article[]) => Promise<void>;
+  onRunSeparatePipelines: (articles: Article[]) => Promise<void>;
   onDiscoverBrief: () => Promise<void>;
   isDiscovering: boolean;
   isLoading: boolean;
@@ -57,6 +58,7 @@ export function WireView({
   onOpenClusterInDesk,
   onOpenArticlesInDesk,
   onRunPipelineForArticles,
+  onRunSeparatePipelines,
   onDiscoverBrief,
   isDiscovering,
   isLoading,
@@ -320,12 +322,11 @@ export function WireView({
                 {selectedIds.length}
               </span>{" "}
               {selectedIds.length === 1 ? "source selected" : "sources selected"}
-              {selectedIds.length > 8 && (
-                <span className="text-xs text-ink-muted"> (first 8 used per dossier)</span>
-              )}
-              . Combine into one dossier and run all 6 agents.
+              {selectedIds.length > 1
+                ? " — combine into 1 dossier or queue separately for approval (first 3)."
+                : " — run all 6 agents and send to Approval List."}
             </p>
-            <div className="flex flex-wrap items-center gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
               <button
                 type="button"
                 onClick={onClearSelection}
@@ -343,6 +344,17 @@ export function WireView({
                 <PenLine className="h-3.5 w-3.5" />
                 Open in Desk
               </button>
+              {selectedArticles.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => void onRunSeparatePipelines(selectedArticles)}
+                  disabled={isRunningPipeline}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-cyan-accent/50 bg-surface px-3.5 py-1.5 text-xs font-medium text-cyan-accent whitespace-nowrap hover:bg-paper disabled:opacity-60"
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  Run Separately ({Math.min(selectedArticles.length, 3)})
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => void onRunPipelineForArticles(selectedArticles)}
@@ -354,7 +366,11 @@ export function WireView({
                 ) : (
                   <Play className="h-3.5 w-3.5" />
                 )}
-                {isRunningPipeline ? "Running pipeline..." : "Run Full Pipeline"}
+                {isRunningPipeline
+                  ? "Running pipeline..."
+                  : selectedArticles.length > 1
+                  ? `Combine & Run (${Math.min(selectedArticles.length, 8)})`
+                  : "Run Full Pipeline"}
               </button>
             </div>
           </div>

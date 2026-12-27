@@ -31,6 +31,8 @@ interface DeskViewProps {
   onTransition: (storyId: string, status: StoryStatus, note: string) => Promise<void>;
   onDeleteStory: (storyId: string) => Promise<void>;
   runningAgent: AgentStage | null;
+  transitioningStoryId: string | null;
+  transitioningStatus: StoryStatus | null;
   error: string | null;
 }
 
@@ -55,6 +57,8 @@ export function DeskView({
   onTransition,
   onDeleteStory,
   runningAgent,
+  transitioningStoryId,
+  transitioningStatus,
   error,
 }: DeskViewProps) {
   const [tab, setTab] = useState<DeskTab>("article");
@@ -203,17 +207,30 @@ export function DeskView({
             <span className="text-xs text-amber-ink">
               Reader Preview ({formatStoryStatusLabel(activeStory.status)})
             </span>
-            {activeStory.status !== "published" && activeStory.status !== "updated" && (
+            {activeStory.status !== "published" && activeStory.status !== "updated" ? (
               <button
                 type="button"
+                disabled={transitioningStoryId === activeStory.id}
                 onClick={async () => {
                   await onTransition(activeStory.id, "published", editorNote);
                   setPreviewMode(false);
                 }}
-                className="cursor-pointer rounded-md bg-forest px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90"
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-forest px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-60"
               >
-                Approve &amp; Publish
+                {transitioningStoryId === activeStory.id && transitioningStatus === "published" ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    Publishing...
+                  </>
+                ) : (
+                  "Approve & Publish"
+                )}
               </button>
+            ) : (
+              <span className="inline-flex items-center gap-1 text-xs font-semibold text-forest-text">
+                <Check className="h-3.5 w-3.5" />
+                Published
+              </span>
             )}
           </div>
         </div>
@@ -762,47 +779,103 @@ export function DeskView({
               className="w-full rounded-md border border-rule bg-paper/50 px-3 py-2 text-sm text-ink placeholder:text-ink-subtle focus-visible:outline-2 focus-visible:outline-lapis"
             />
 
-            <div className="grid grid-cols-1 gap-2">
-              <button
-                type="button"
-                disabled={!activeStory.article}
-                onClick={() => void onTransition(activeStory.id, "published", editorNote)}
-                className="cursor-pointer rounded-md bg-forest px-3.5 py-2 text-xs font-medium text-white hover:opacity-90 disabled:opacity-45"
-              >
-                Approve &amp; Publish to Edition
-              </button>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  disabled={!activeStory.article}
-                  onClick={() => void onTransition(activeStory.id, "approved", editorNote)}
-                  className="cursor-pointer rounded-md border border-rule-strong bg-surface px-3 py-2 text-xs font-medium text-ink hover:bg-paper disabled:opacity-45"
-                >
-                  Approve only
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void onTransition(activeStory.id, "revision_requested", editorNote)
-                  }
-                  className="cursor-pointer rounded-md border border-amber-ink/35 bg-amber-soft px-3 py-2 text-xs font-medium text-amber-ink transition-opacity hover:opacity-85"
-                >
-                  Request revision
-                </button>
+            {(activeStory.status === "approved" ||
+              activeStory.status === "published" ||
+              activeStory.status === "updated") && (
+              <div className="flex items-center gap-2 rounded-md border border-forest/40 bg-forest/15 px-3 py-2 text-xs font-medium text-forest-text">
+                <Check className="h-4 w-4 shrink-0" />
+                <span>
+                  {activeStory.status === "approved"
+                    ? "Approved — ready to publish to the public Edition."
+                    : "Approved and published to the public Edition."}
+                </span>
               </div>
+            )}
+
+            <div className="grid grid-cols-1 gap-2">
+              {(() => {
+                const isBusy = transitioningStoryId === activeStory.id;
+                const isApproved = activeStory.status === "approved";
+                const isPublished =
+                  activeStory.status === "published" || activeStory.status === "updated";
+                return (
+                  <>
+                    <button
+                      type="button"
+                      disabled={!activeStory.article || isBusy || isPublished}
+                      onClick={() => void onTransition(activeStory.id, "published", editorNote)}
+                      className="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md bg-forest px-3.5 py-2 text-xs font-medium text-white hover:opacity-90 disabled:cursor-default disabled:opacity-75"
+                    >
+                      {isBusy && transitioningStatus === "published" ? (
+                        <>
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          Publishing...
+                        </>
+                      ) : isPublished ? (
+                        <>
+                          <Check className="h-3.5 w-3.5" />
+                          Published
+                        </>
+                      ) : isApproved ? (
+                        "Publish to Edition"
+                      ) : (
+                        "Approve & Publish to Edition"
+                      )}
+                    </button>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={!activeStory.article || isBusy || isApproved || isPublished}
+                        onClick={() => void onTransition(activeStory.id, "approved", editorNote)}
+                        className={`inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border px-3 py-2 text-xs font-medium disabled:cursor-default ${
+                          isApproved || isPublished
+                            ? "border-forest/45 bg-forest/15 text-forest-text"
+                            : "border-rule-strong bg-surface text-ink hover:bg-paper disabled:opacity-45"
+                        }`}
+                      >
+                        {isBusy && transitioningStatus === "approved" ? (
+                          <>
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            Approving...
+                          </>
+                        ) : isApproved || isPublished ? (
+                          <>
+                            <Check className="h-3.5 w-3.5" />
+                            Approved
+                          </>
+                        ) : (
+                          "Approve only"
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() =>
+                          void onTransition(activeStory.id, "revision_requested", editorNote)
+                        }
+                        className="cursor-pointer rounded-md border border-amber-ink/35 bg-amber-soft px-3 py-2 text-xs font-medium text-amber-ink transition-opacity hover:opacity-85 disabled:opacity-45"
+                      >
+                        Request revision
+                      </button>
+                    </div>
+                  </>
+                );
+              })()}
               {activeStory.status === "published" || activeStory.status === "updated" ? (
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
+                    disabled={transitioningStoryId === activeStory.id}
                     onClick={() => void onTransition(activeStory.id, "updated", editorNote)}
-                    className="cursor-pointer rounded-md border border-cyan-accent/35 bg-lapis-soft px-3 py-2 text-xs font-medium text-cyan-accent transition-opacity hover:opacity-85"
+                    className="cursor-pointer rounded-md border border-cyan-accent/35 bg-lapis-soft px-3 py-2 text-xs font-medium text-cyan-accent transition-opacity hover:opacity-85 disabled:opacity-45"
                   >
                     Post correction
                   </button>
                   <button
                     type="button"
+                    disabled={transitioningStoryId === activeStory.id}
                     onClick={() => void onTransition(activeStory.id, "retracted", editorNote)}
-                    className="cursor-pointer rounded-md border border-crimson/35 bg-crimson-soft px-3 py-2 text-xs font-medium text-crimson transition-opacity hover:opacity-85"
+                    className="cursor-pointer rounded-md border border-crimson/35 bg-crimson-soft px-3 py-2 text-xs font-medium text-crimson transition-opacity hover:opacity-85 disabled:opacity-45"
                   >
                     Retract
                   </button>
@@ -810,8 +883,9 @@ export function DeskView({
               ) : (
                 <button
                   type="button"
+                  disabled={transitioningStoryId === activeStory.id}
                   onClick={() => void onTransition(activeStory.id, "rejected", editorNote)}
-                  className="cursor-pointer rounded-md border border-crimson/35 bg-crimson-soft px-3 py-2 text-xs font-medium text-crimson transition-opacity hover:opacity-85"
+                  className="cursor-pointer rounded-md border border-crimson/35 bg-crimson-soft px-3 py-2 text-xs font-medium text-crimson transition-opacity hover:opacity-85 disabled:opacity-45"
                 >
                   Reject story
                 </button>

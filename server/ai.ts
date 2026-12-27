@@ -448,32 +448,42 @@ export async function runAutonomousPipeline(story: StoryRecord): Promise<StoryRe
 
   // 1. Research Agent
   story.status = "researching";
+  story.updatedAt = new Date().toISOString();
+  store.saveStory(story);
   story.research = await runResearchAgent(story, archiveContext);
   story.status = "brief_submitted";
+  story.updatedAt = new Date().toISOString();
   store.appendStoryEvent(story, {
     type: "status_change",
     actor: "agent",
     summary: `Research brief submitted (${story.research.confidenceLevel} confidence)`,
     note: story.research.storyAngle,
   });
+  store.saveStory(story);
 
   // 2. Chief Editor Ranking & Selection
   story.editorRanking = await runChiefEditorRanking(story);
   story.status = "selected";
+  story.updatedAt = new Date().toISOString();
   store.appendStoryEvent(story, {
     type: "status_change",
     actor: "agent",
     summary: `Chief Editor ranked story as ${story.editorRanking.priorityTier.toUpperCase()}`,
     note: story.editorRanking.rankingRationale,
   });
+  store.saveStory(story);
 
   // 3. Journalist Drafting + 4. Fact-Checker with bounded revision loop
   let feedback: string | undefined;
   while (true) {
     story.status = "drafting";
+    story.updatedAt = new Date().toISOString();
+    store.saveStory(story);
     story.article = await runJournalistAgent(story, feedback);
 
     story.status = "fact_checking";
+    story.updatedAt = new Date().toISOString();
+    store.saveStory(story);
     story.factCheck = await runFactCheckerAgent(story);
 
     const needsRevision =
@@ -483,6 +493,7 @@ export async function runAutonomousPipeline(story: StoryRecord): Promise<StoryRe
     if (needsRevision && story.revisionCount < story.maxRevisions) {
       story.revisionCount += 1;
       story.status = "revision_requested";
+      story.updatedAt = new Date().toISOString();
       feedback = story.factCheck.correctionsRecommended.join("\n") || story.factCheck.summary;
       store.appendStoryEvent(story, {
         type: "revision_requested",
@@ -490,6 +501,7 @@ export async function runAutonomousPipeline(story: StoryRecord): Promise<StoryRe
         summary: `Auto-revision #${story.revisionCount} triggered by Fact-Checker`,
         note: `${story.factCheck.unverifiedCount} unverified claim(s), ${story.factCheck.correctionsRecommended.length} revision/originality directive(s).`,
       });
+      store.saveStory(story);
       continue;
     }
     break;
@@ -497,9 +509,13 @@ export async function runAutonomousPipeline(story: StoryRecord): Promise<StoryRe
 
   // 5. SEO & Distribution Metadata (fast low-cost tier)
   story.seo = await runSeoAgent(story);
+  story.updatedAt = new Date().toISOString();
+  store.saveStory(story);
 
   // 6. Chief Editor Final QA
   story.status = "editor_qa";
+  story.updatedAt = new Date().toISOString();
+  store.saveStory(story);
   story.editorQa = await runChiefEditorQaAgent(story);
 
   // Always stop at mandatory Human Editorial Sign-Off gate.

@@ -77,6 +77,8 @@ export default function App() {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
   const [runningAgent, setRunningAgent] = useState<AgentStage | null>(null);
+  const [transitioningStoryId, setTransitioningStoryId] = useState<string | null>(null);
+  const [transitioningStatus, setTransitioningStatus] = useState<StoryStatus | null>(null);
   const [isDiscovering, setIsDiscovering] = useState(false);
   const [readerMode, setReaderMode] = useState(false);
   const [banner, setBanner] = useState<string | null>(null);
@@ -126,6 +128,22 @@ export default function App() {
     }, 3500);
     return () => window.clearInterval(timer);
   }, [isFetching, stats.totalArticles, loadSnapshot]);
+
+  // Poll stories live while an autonomous pipeline runs so Queue reflects each stage.
+  useEffect(() => {
+    if (runningAgent !== "pipeline") return;
+    const timer = window.setInterval(() => {
+      void loadStories();
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, [runningAgent, loadStories]);
+
+  // Refresh stories whenever navigating to Queue or Desk so Approval List stays current.
+  useEffect(() => {
+    if (activeTab === "queue" || activeTab === "desk") {
+      void loadStories();
+    }
+  }, [activeTab, loadStories]);
 
   const handleFetchNow = async (force = false) => {
     setIsFetching(true);
@@ -194,7 +212,7 @@ export default function App() {
   const handleRunPipelineForArticles = async (selected: Article[]) => {
     if (selected.length === 0) return;
     setAiError(null);
-    setBanner(null);
+    setBanner(`Starting full 6-agent pipeline combining ${Math.min(selected.length, 8)} source(s)...`);
     setRunningAgent("pipeline");
     try {
       const story = await createStoryDossier({
@@ -213,13 +231,68 @@ export default function App() {
       setStories((prev) => prev.map((s) => (s.id === res.story.id ? res.story : s)));
       setAgentLogs(res.agentLogs);
       setBanner(
-        `Full pipeline finished for "${res.story.article?.headline || res.story.topicTitle}" — ready for human review.`
+        `Full pipeline finished for "${res.story.article?.headline || res.story.topicTitle}" — added to Queue → Needs Approval.`
       );
       void loadSnapshot();
+      void loadStories();
     } catch (err) {
       const message = err instanceof Error ? err.message : "Full pipeline run failed.";
       setAiError(message);
       setBanner(message);
+      void loadStories();
+    } finally {
+      setRunningAgent(null);
+    }
+  };
+
+  const handleRunSeparatePipelines = async (selected: Article[]) => {
+    const batch = selected.slice(0, 3);
+    if (batch.length === 0) return;
+    setAiError(null);
+    setRunningAgent("pipeline");
+    setSelectedIds([]);
+    setActiveTab("queue");
+
+    let completed = 0;
+    try {
+      const createdStories: StoryRecord[] = [];
+      for (const art of batch) {
+        const story = await createStoryDossier({
+          articleIds: [art.id],
+          topicTitle: art.title,
+          niche: art.niche,
+          region: art.region,
+          category: art.category,
+        });
+        createdStories.push(story);
+      }
+      setStories((prev) => [
+        ...createdStories,
+        ...prev.filter((s) => !createdStories.some((c) => c.id === s.id)),
+      ]);
+      setActiveStoryId(createdStories[0].id);
+
+      for (let i = 0; i < createdStories.length; i += 1) {
+        const target = createdStories[i];
+        setBanner(
+          `Running pipeline ${i + 1} of ${createdStories.length}: "${target.topicTitle.slice(0, 72)}"...`
+        );
+        const res = await runStoryAgent(target.id, "pipeline");
+        setStories((prev) => prev.map((s) => (s.id === res.story.id ? res.story : s)));
+        setAgentLogs(res.agentLogs);
+        completed += 1;
+      }
+
+      setBanner(
+        `Completed ${completed} of ${createdStories.length} separate pipelines — all are ready in Queue → Needs Approval.`
+      );
+      void loadSnapshot();
+      void loadStories();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Batch pipeline run failed.";
+      setAiError(message);
+      setBanner(`${completed} completed before error: ${message}`);
+      void loadStories();
     } finally {
       setRunningAgent(null);
     }
@@ -268,19 +341,35 @@ export default function App() {
 
   const handleTransition = async (storyId: string, status: StoryStatus, note: string) => {
     setAiError(null);
+    setTransitioningStoryId(storyId);
+    setTransitioningStatus(status);
     try {
       const updated = await transitionStoryStatus(storyId, status, note);
       setStories((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
       const pub = await fetchPublicArticles();
       setPublished(pub);
       void loadSnapshot();
+      const label = updated.article?.headline || updated.topicTitle;
       if (status === "published") {
-        setBanner(`Published "${updated.article?.headline || updated.topicTitle}" to the public Edition.`);
+        setBanner(`Published "${label}" to the public Edition.`);
+      } else if (status === "approved") {
+        setBanner(`Approved "${label}" — ready to publish to the public Edition.`);
+      } else if (status === "revision_requested") {
+        setBanner(`Revision requested for "${label}".`);
+      } else if (status === "rejected") {
+        setBanner(`Rejected "${label}".`);
+      } else if (status === "updated") {
+        setBanner(`Posted correction to "${label}".`);
+      } else if (status === "retracted") {
+        setBanner(`Retracted "${label}" from the public Edition.`);
       } else {
         setBanner(`Updated story status to "${status.replace("_", " ")}".`);
       }
     } catch (err) {
       setAiError(err instanceof Error ? err.message : "Could not update story status.");
+    } finally {
+      setTransitioningStoryId(null);
+      setTransitioningStatus(null);
     }
   };
 
@@ -381,6 +470,7 @@ export default function App() {
             onOpenClusterInDesk={(c) => void handleOpenCluster(c)}
             onOpenArticlesInDesk={(list) => void handleOpenArticles(list)}
             onRunPipelineForArticles={handleRunPipelineForArticles}
+            onRunSeparatePipelines={handleRunSeparatePipelines}
             onDiscoverBrief={handleDiscoverBrief}
             isDiscovering={isDiscovering}
             isLoading={isLoadingWire}
@@ -404,6 +494,8 @@ export default function App() {
             onTransition={handleTransition}
             onDeleteStory={handleDeleteStory}
             runningAgent={runningAgent}
+            transitioningStoryId={transitioningStoryId}
+            transitioningStatus={transitioningStatus}
             error={aiError}
           />
         )}
@@ -416,7 +508,10 @@ export default function App() {
               setActiveTab("desk");
               setAiError(null);
             }}
+            onTransition={handleTransition}
             onDeleteStory={handleDeleteStory}
+            transitioningStoryId={transitioningStoryId}
+            transitioningStatus={transitioningStatus}
           />
         )}
 

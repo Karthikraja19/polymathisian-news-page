@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { Trash2 } from "lucide-react";
-import type { StoryRecord } from "../lib/types";
+import { Check, Loader2, Trash2 } from "lucide-react";
+import type { StoryRecord, StoryStatus } from "../lib/types";
 import {
   formatStoryStatusLabel,
   formatUtcTimestamp,
@@ -10,48 +10,68 @@ import {
 interface QueueViewProps {
   stories: StoryRecord[];
   onOpenStory: (storyId: string) => void;
+  onTransition: (storyId: string, status: StoryStatus, note: string) => Promise<void>;
   onDeleteStory: (storyId: string) => Promise<void>;
+  transitioningStoryId: string | null;
+  transitioningStatus: StoryStatus | null;
 }
 
-type QueueFilter = "all" | "active" | "review" | "published" | "closed";
+type QueueFilter = "all" | "active" | "review" | "approved" | "published" | "closed";
+
+const ACTIVE_STATUSES: StoryStatus[] = [
+  "discovered",
+  "clustered",
+  "researching",
+  "brief_submitted",
+  "selected",
+  "drafting",
+  "fact_checking",
+  "editor_qa",
+];
+const REVIEW_STATUSES: StoryStatus[] = ["human_review", "revision_requested", "scheduled"];
+const PUBLISHED_STATUSES: StoryStatus[] = ["published", "updated"];
+const CLOSED_STATUSES: StoryStatus[] = ["rejected", "retracted", "dropped"];
+
+function matchesFilter(status: StoryStatus, filter: QueueFilter): boolean {
+  if (filter === "active") return ACTIVE_STATUSES.includes(status);
+  if (filter === "review") return REVIEW_STATUSES.includes(status);
+  if (filter === "approved") return status === "approved";
+  if (filter === "published") return PUBLISHED_STATUSES.includes(status);
+  if (filter === "closed") return CLOSED_STATUSES.includes(status);
+  return true;
+}
 
 const FILTERS: Array<{ id: QueueFilter; label: string }> = [
   { id: "all", label: "All Stories" },
+  { id: "review", label: "Needs Approval" },
+  { id: "approved", label: "Approved" },
   { id: "active", label: "In Progress" },
-  { id: "review", label: "Needs Human Review" },
   { id: "published", label: "Published" },
   { id: "closed", label: "Rejected / Retracted" },
 ];
 
-export function QueueView({ stories, onOpenStory, onDeleteStory }: QueueViewProps) {
+export function QueueView({
+  stories,
+  onOpenStory,
+  onTransition,
+  onDeleteStory,
+  transitioningStoryId,
+  transitioningStatus,
+}: QueueViewProps) {
   const [filter, setFilter] = useState<QueueFilter>("all");
 
-  const filtered = stories.filter((s) => {
-    if (filter === "active") {
-      return ["discovered", "clustered", "researching", "brief_submitted", "selected", "drafting", "fact_checking", "editor_qa"].includes(s.status);
-    }
-    if (filter === "review") {
-      return ["human_review", "revision_requested", "approved", "scheduled"].includes(s.status);
-    }
-    if (filter === "published") {
-      return s.status === "published" || s.status === "updated";
-    }
-    if (filter === "closed") {
-      return s.status === "rejected" || s.status === "retracted" || s.status === "dropped";
-    }
-    return true;
-  });
+  const filtered = stories.filter((s) => matchesFilter(s.status, filter));
 
   return (
     <div className="space-y-8">
       <div className="border-b border-rule pb-8">
-        <p className="text-xs font-medium text-ink-muted">Workflow Queue · FSM Governance</p>
+        <p className="text-xs font-medium text-ink-muted">Workflow Queue · Editorial Approval</p>
         <h1 className="mt-2 font-serif text-3xl font-semibold text-ink">
-          Editorial Queue &amp; Archive
+          Editorial Queue &amp; Approval List
         </h1>
-        <p className="mt-2 max-w-[62ch] text-[15px] leading-relaxed text-ink-muted">
-          Track every story across discovery, research, ranking, drafting, fact-checking, human
-          review, and live publication.
+        <p className="mt-2 max-w-[66ch] text-[15px] leading-relaxed text-ink-muted">
+          Track every story through research, ranking, drafting, verification, human approval, and
+          live publication. Multi-source runs display all included source headlines below.
         </p>
       </div>
 
@@ -60,27 +80,39 @@ export function QueueView({ stories, onOpenStory, onDeleteStory }: QueueViewProp
         role="group"
         aria-label="Filter stories by workflow state"
       >
-        {FILTERS.map((f) => (
-          <button
-            key={f.id}
-            type="button"
-            onClick={() => setFilter(f.id)}
-            className={`cursor-pointer rounded px-3.5 py-1.5 text-xs font-medium whitespace-nowrap ${
-              filter === f.id
-                ? "bg-lapis text-white"
-                : "text-ink-muted hover:bg-paper hover:text-ink"
-            }`}
-          >
-            {f.label}
-          </button>
-        ))}
+        {FILTERS.map((f) => {
+          const count = stories.filter((s) => matchesFilter(s.status, f.id)).length;
+          return (
+            <button
+              key={f.id}
+              type="button"
+              onClick={() => setFilter(f.id)}
+              className={`cursor-pointer rounded px-3.5 py-1.5 text-xs font-medium whitespace-nowrap ${
+                filter === f.id
+                  ? "bg-lapis text-white"
+                  : "text-ink-muted hover:bg-paper hover:text-ink"
+              }`}
+            >
+              {f.label}{" "}
+              <span
+                className={`ml-1 font-mono tabular-nums ${
+                  filter === f.id ? "text-white/80" : "text-ink-subtle"
+                }`}
+              >
+                {count}
+              </span>
+            </button>
+          );
+        })}
       </div>
 
       {filtered.length === 0 ? (
         <div className="rounded-lg border border-rule bg-surface px-6 py-16 text-center">
           <h2 className="font-serif text-xl font-medium text-ink">No stories in this stage</h2>
           <p className="mt-2 text-sm text-ink-muted">
-            Assign a story cluster from the Wire tab or run Auto-Brief to populate the queue.
+            {filter === "review"
+              ? "Stories appear here automatically once their full pipeline finishes. Check In Progress to track running or queued dossiers."
+              : "Assign a story cluster from the Wire tab or run a pipeline to populate the queue."}
           </p>
         </div>
       ) : (
@@ -94,13 +126,18 @@ export function QueueView({ stories, onOpenStory, onDeleteStory }: QueueViewProp
               s.seo,
               s.editorQa,
             ].filter(Boolean).length;
+            const isBusy = transitioningStoryId === s.id;
+            const isApproved = s.status === "approved";
+            const isPublished = s.status === "published" || s.status === "updated";
+            const canApprove =
+              Boolean(s.article) && !isApproved && !isPublished && s.status !== "retracted";
 
             return (
               <div
                 key={s.id}
                 className="grid grid-cols-1 gap-4 px-5 py-5 transition-colors hover:bg-paper/50 lg:grid-cols-12 lg:items-center"
               >
-                <div className="space-y-1 lg:col-span-6">
+                <div className="min-w-0 space-y-1.5 lg:col-span-6">
                   <button
                     type="button"
                     onClick={() => onOpenStory(s.id)}
@@ -109,13 +146,27 @@ export function QueueView({ stories, onOpenStory, onDeleteStory }: QueueViewProp
                     {s.article?.headline || s.topicTitle}
                   </button>
                   <p className="text-xs text-ink-muted">
-                    {s.niche} · {s.region} · {s.sourceSnapshots.length} source(s) ·{" "}
+                    {s.niche} · {s.region} · {s.sourceSnapshots.length}{" "}
+                    {s.sourceSnapshots.length === 1 ? "source" : "sources"} ·{" "}
                     <span className="font-mono tabular-nums">{doneCount}/6</span> stages complete
                   </p>
+                  {s.sourceSnapshots.length > 1 && (
+                    <p className="line-clamp-1 text-[11px] text-ink-subtle">
+                      Includes:{" "}
+                      {s.sourceSnapshots
+                        .slice(0, 3)
+                        .map((src) => src.title)
+                        .join(" · ")}
+                      {s.sourceSnapshots.length > 3
+                        ? ` · +${s.sourceSnapshots.length - 3} more`
+                        : ""}
+                    </p>
+                  )}
                 </div>
 
-                <div className="space-y-0.5 text-xs lg:col-span-3">
-                  <p className={`font-semibold ${statusColorClass(s.status)}`}>
+                <div className="space-y-0.5 text-xs lg:col-span-2">
+                  <p className={`inline-flex items-center gap-1 font-semibold ${statusColorClass(s.status)}`}>
+                    {(isApproved || isPublished) && <Check className="h-3.5 w-3.5" />}
                     {formatStoryStatusLabel(s.status)}
                   </p>
                   <p className="font-mono text-ink-subtle tabular-nums">
@@ -123,11 +174,54 @@ export function QueueView({ stories, onOpenStory, onDeleteStory }: QueueViewProp
                   </p>
                 </div>
 
-                <div className="flex items-center gap-4 lg:col-span-3 lg:justify-end">
+                <div className="flex flex-wrap items-center gap-2.5 lg:col-span-4 lg:justify-end">
+                  {canApprove && (
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void onTransition(s.id, "approved", s.humanNotes || "")}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-forest/45 bg-forest/15 px-3 py-1.5 text-xs font-medium text-forest-text whitespace-nowrap hover:bg-forest/25 disabled:opacity-60"
+                    >
+                      {isBusy && transitioningStatus === "approved" ? (
+                        <>
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          Approving...
+                        </>
+                      ) : (
+                        "Approve"
+                      )}
+                    </button>
+                  )}
+
+                  {isApproved && (
+                    <span className="inline-flex items-center gap-1 rounded-md border border-forest/40 bg-forest/15 px-3 py-1.5 text-xs font-semibold text-forest-text whitespace-nowrap">
+                      <Check className="h-3.5 w-3.5" />
+                      Approved
+                    </span>
+                  )}
+
+                  {(canApprove || isApproved) && s.article && (
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void onTransition(s.id, "published", s.humanNotes || "")}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-forest px-3 py-1.5 text-xs font-medium text-white whitespace-nowrap hover:opacity-90 disabled:opacity-60"
+                    >
+                      {isBusy && transitioningStatus === "published" ? (
+                        <>
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          Publishing...
+                        </>
+                      ) : (
+                        "Publish"
+                      )}
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={() => onOpenStory(s.id)}
-                    className="cursor-pointer rounded-md border border-rule-strong bg-surface px-3.5 py-1.5 text-xs font-medium text-ink whitespace-nowrap hover:bg-paper"
+                    className="cursor-pointer rounded-md border border-rule-strong bg-surface px-3 py-1.5 text-xs font-medium text-ink whitespace-nowrap hover:bg-paper"
                   >
                     Open in Desk
                   </button>
