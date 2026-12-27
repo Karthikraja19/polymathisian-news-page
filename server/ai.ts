@@ -9,9 +9,9 @@ import type {
   ResearchBriefOutput,
   SeoOutput,
   StoryRecord,
-} from "../src/lib/types.js";
-import { getAgentManifest, getResearchAgentIdForNiche } from "./config.js";
-import { store } from "./store.js";
+} from "../src/lib/types.ts";
+import { getAgentManifest, getResearchAgentIdForNiche } from "./config.ts";
+import { store } from "./store.ts";
 
 let sharedClient: GoogleGenAI | null = null;
 

@@ -1,5 +1,5 @@
 import crypto from "crypto";
-import type { Article, StoryCluster } from "../src/lib/types.js";
+import type { Article, StoryCluster } from "../src/lib/types.ts";
 
 const STOPWORDS = new Set([
   "the", "and", "for", "that", "with", "this", "from", "are", "was", "were", "will",

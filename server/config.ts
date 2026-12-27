@@ -1,5 +1,5 @@
 import path from "path";
-import type { AgentManifest, Category, FeedConfig, Niche } from "../src/lib/types.js";
+import type { AgentManifest, Category, FeedConfig, Niche } from "../src/lib/types.ts";
 
 export const DATA_DIR = path.resolve(process.cwd(), "data");
 export const DB_FILE = path.join(DATA_DIR, "newsroom.json");

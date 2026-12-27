@@ -9,10 +9,10 @@ import type {
   Region,
   StoryRecord,
   StoryStatus,
-} from "./src/lib/types.js";
-import { CATEGORIES, FETCH_INTERVAL_MINUTES, MAX_AUTO_REVISIONS } from "./server/config.js";
-import { fetchAllFeeds } from "./server/rss.js";
-import { store } from "./server/store.js";
+} from "./src/lib/types.ts";
+import { CATEGORIES, FETCH_INTERVAL_MINUTES, MAX_AUTO_REVISIONS } from "./server/config.ts";
+import { fetchAllFeeds } from "./server/rss.ts";
+import { store } from "./server/store.ts";
 import {
   runAutonomousPipeline,
   runChiefEditorQaAgent,
@@ -21,7 +21,7 @@ import {
   runJournalistAgent,
   runResearchAgent,
   runSeoAgent,
-} from "./server/ai.js";
+} from "./server/ai.ts";
 
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === "production";

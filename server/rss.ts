@@ -1,14 +1,14 @@
 import crypto from "crypto";
 import { XMLParser } from "fast-xml-parser";
-import type { Article, FeedConfig, FetchLog } from "../src/lib/types.js";
+import type { Article, FeedConfig, FetchLog } from "../src/lib/types.ts";
 import {
   classifyCategory,
   FEEDS,
   MAX_ITEMS_PER_FEED,
   REQUEST_TIMEOUT_MS,
-} from "./config.js";
-import { canonicalizeUrl, computeSnapshotHash, extractEntities } from "./clustering.js";
-import { store } from "./store.js";
+} from "./config.ts";
+import { canonicalizeUrl, computeSnapshotHash, extractEntities } from "./clustering.ts";
+import { store } from "./store.ts";
 
 const parser = new XMLParser({
   ignoreAttributes: false,

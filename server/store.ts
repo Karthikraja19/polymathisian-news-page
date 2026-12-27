@@ -14,7 +14,7 @@ import type {
   StoryCluster,
   StoryRecord,
   StoryStatus,
-} from "../src/lib/types.js";
+} from "../src/lib/types.ts";
 import {
   AGENT_REGISTRY,
   CIRCUIT_BREAKER_COOLDOWN_MS,
@@ -28,8 +28,8 @@ import {
   MAX_AUTO_REVISIONS,
   MAX_FETCH_LOGS,
   MAX_STORED_ARTICLES,
-} from "./config.js";
-import { buildStoryClusters, canonicalizeUrl, computeSnapshotHash, extractEntities } from "./clustering.js";
+} from "./config.ts";
+import { buildStoryClusters, canonicalizeUrl, computeSnapshotHash, extractEntities } from "./clustering.ts";
 
 interface PersistedDatabase {
   articles: Article[];
