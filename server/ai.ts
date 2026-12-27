@@ -10,8 +10,63 @@ import type {
   SeoOutput,
   StoryRecord,
 } from "../src/lib/types.ts";
-import { getAgentManifest, getResearchAgentIdForNiche } from "./config.ts";
+import {
+  GEMINI_DAILY_BUDGET_USD,
+  GEMINI_MAX_RETRIES,
+  GEMINI_MAX_REQUESTS_PER_DAY,
+  GEMINI_REQUEST_CACHE_TTL_MS,
+  getAgentManifest,
+  getResearchAgentIdForNiche,
+} from "./config.ts";
+import {
+  buildDeterministicFactCheck,
+  buildDeterministicSeo,
+  detectVerbatimOverlap,
+  estimateCostUsd,
+  estimateTokens,
+} from "./deterministic.ts";
 import { store } from "./store.ts";
+
+class QuotaBudgetExceededError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "QuotaBudgetExceededError";
+  }
+}
+
+function isRetryableError(err: unknown): boolean {
+  const raw = err instanceof Error ? err.message : String(err);
+  return (
+    raw.includes("429") ||
+    raw.includes("RESOURCE_EXHAUSTED") ||
+    raw.includes("503") ||
+    raw.includes("502") ||
+    raw.includes("500") ||
+    raw.includes("DEADLINE_EXCEEDED") ||
+    raw.includes("ETIMEDOUT") ||
+    raw.includes("fetch failed")
+  );
+}
+
+function computeCacheKey(model: string, promptVersion: string, systemInstruction: string, input: string): string {
+  return crypto
+    .createHash("sha256")
+    .update(`${model}|${promptVersion}|${systemInstruction}|${input}`)
+    .digest("hex");
+}
+
+function extractUsageTokens(interaction: unknown, inputText: string, outputText: string): {
+  inputTokens: number;
+  outputTokens: number;
+} {
+  const usage = (interaction as { usage?: Record<string, unknown> } | null)?.usage;
+  const inRaw = usage?.total_input_tokens ?? usage?.input_tokens ?? usage?.prompt_tokens;
+  const outRaw = usage?.total_output_tokens ?? usage?.output_tokens ?? usage?.completion_tokens;
+  return {
+    inputTokens: typeof inRaw === "number" && inRaw >= 0 ? inRaw : estimateTokens(inputText),
+    outputTokens: typeof outRaw === "number" && outRaw >= 0 ? outRaw : estimateTokens(outputText),
+  };
+}
 
 let sharedClient: GoogleGenAI | null = null;
 
@@ -73,62 +128,156 @@ async function invokeStructuredAgent<T>(opts: {
 }): Promise<T> {
   const manifest = getAgentManifest(opts.agentId);
   const startMs = Date.now();
+  const fullSystem = `${SECURITY_PREAMBLE}\n\n${opts.systemInstruction}`;
+  const cacheKey = computeCacheKey(manifest.model, manifest.promptVersion, fullSystem, opts.input);
 
-  try {
-    const ai = getAiClient();
-    const interaction = await ai.interactions.create({
-      model: manifest.model,
-      system_instruction: `${SECURITY_PREAMBLE}\n\n${opts.systemInstruction}`,
-      input: opts.input,
-      generation_config: {
-        thinking_level: manifest.thinkingLevel,
-      },
-      response_format: {
-        type: "text",
-        mime_type: "application/json",
-        schema: opts.schema,
-      },
-      store: false,
-    });
-
-    const text = interaction.output_text?.trim();
-    if (!text) {
-      throw new Error(`${manifest.name} returned an empty response.`);
-    }
-    const parsed = JSON.parse(text) as T;
-
+  // 1. Return cached identical response without hitting Gemini API.
+  const cached = store.getCachedAiResult<T>(cacheKey, GEMINI_REQUEST_CACHE_TTL_MS);
+  if (cached) {
     store.recordAgentLog({
       id: crypto.randomUUID().slice(0, 8),
       agentId: manifest.id,
       agentName: manifest.name,
       storyId: opts.storyId,
       model: manifest.model,
+      provider: "gemini",
       promptVersion: manifest.promptVersion,
       durationMs: Date.now() - startMs,
+      inputTokens: 0,
+      outputTokens: 0,
+      estimatedCostUsd: 0,
+      cacheHit: true,
+      fallbackUsed: false,
       status: "ok",
-      note: opts.logNote,
+      note: `[Cache hit] ${opts.logNote}`,
       errorMessage: null,
       executedAt: new Date().toISOString(),
     });
+    return cached.value;
+  }
 
-    return parsed;
-  } catch (err) {
-    const message = err instanceof Error ? err.message : "Agent execution error";
+  // 2. Enforce configurable daily budget and request caps before cloud call.
+  const summary = store.getAiMonitoringSummary();
+  if (summary.budgetExhausted) {
+    const msg =
+      summary.geminiRequestsToday >= GEMINI_MAX_REQUESTS_PER_DAY
+        ? `Daily Gemini request cap reached (${summary.geminiRequestsToday}/${GEMINI_MAX_REQUESTS_PER_DAY}).`
+        : `Daily Gemini budget reached ($${summary.geminiCostTodayUsd.toFixed(4)}/$${GEMINI_DAILY_BUDGET_USD.toFixed(2)}).`;
+    const err = new QuotaBudgetExceededError(msg);
     store.recordAgentLog({
       id: crypto.randomUUID().slice(0, 8),
       agentId: manifest.id,
       agentName: manifest.name,
       storyId: opts.storyId,
       model: manifest.model,
+      provider: "gemini",
       promptVersion: manifest.promptVersion,
       durationMs: Date.now() - startMs,
+      inputTokens: 0,
+      outputTokens: 0,
+      estimatedCostUsd: 0,
+      cacheHit: false,
+      fallbackUsed: false,
       status: "error",
       note: opts.logNote,
-      errorMessage: message.slice(0, 240),
+      errorMessage: msg,
       executedAt: new Date().toISOString(),
     });
     throw err;
   }
+
+  // 3. Call Gemini with exponential backoff + jitter on transient failures.
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= GEMINI_MAX_RETRIES; attempt += 1) {
+    try {
+      const ai = getAiClient();
+      const interaction = await ai.interactions.create({
+        model: manifest.model,
+        system_instruction: fullSystem,
+        input: opts.input,
+        generation_config: {
+          thinking_level: manifest.thinkingLevel,
+        },
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema: opts.schema,
+        },
+        store: false,
+      });
+
+      const text = interaction.output_text?.trim();
+      if (!text) {
+        throw new Error(`${manifest.name} returned an empty response.`);
+      }
+      const parsed = JSON.parse(text) as T;
+      const { inputTokens, outputTokens } = extractUsageTokens(
+        interaction,
+        `${fullSystem}\n${opts.input}`,
+        text
+      );
+      const estimatedCostUsd = estimateCostUsd(manifest.model, inputTokens, outputTokens);
+
+      store.setCachedAiResult(cacheKey, {
+        value: parsed,
+        model: manifest.model,
+        inputTokens,
+        outputTokens,
+      });
+
+      store.recordAgentLog({
+        id: crypto.randomUUID().slice(0, 8),
+        agentId: manifest.id,
+        agentName: manifest.name,
+        storyId: opts.storyId,
+        model: manifest.model,
+        provider: "gemini",
+        promptVersion: manifest.promptVersion,
+        durationMs: Date.now() - startMs,
+        inputTokens,
+        outputTokens,
+        estimatedCostUsd,
+        cacheHit: false,
+        fallbackUsed: false,
+        status: "ok",
+        note: attempt > 0 ? `[Retry #${attempt}] ${opts.logNote}` : opts.logNote,
+        errorMessage: null,
+        executedAt: new Date().toISOString(),
+      });
+
+      return parsed;
+    } catch (err) {
+      lastError = err;
+      if (attempt < GEMINI_MAX_RETRIES && isRetryableError(err)) {
+        const delayMs = 800 * Math.pow(2, attempt) + Math.floor(Math.random() * 400);
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        continue;
+      }
+      break;
+    }
+  }
+
+  const message = lastError instanceof Error ? lastError.message : "Agent execution error";
+  store.recordAgentLog({
+    id: crypto.randomUUID().slice(0, 8),
+    agentId: manifest.id,
+    agentName: manifest.name,
+    storyId: opts.storyId,
+    model: manifest.model,
+    provider: "gemini",
+    promptVersion: manifest.promptVersion,
+    durationMs: Date.now() - startMs,
+    inputTokens: 0,
+    outputTokens: 0,
+    estimatedCostUsd: 0,
+    cacheHit: false,
+    fallbackUsed: false,
+    status: "error",
+    note: opts.logNote,
+    errorMessage: message.slice(0, 240),
+    executedAt: new Date().toISOString(),
+  });
+  throw lastError;
 }
 
 export async function runResearchAgent(
@@ -297,61 +446,114 @@ export async function runFactCheckerAgent(story: StoryRecord): Promise<FactCheck
     throw new Error("Draft an article before running the Fact-Checker Agent.");
   }
 
-  return invokeStructuredAgent<FactCheckOutput>({
-    agentId: "editorial.fact_checker",
-    storyId: story.id,
-    logNote: `Snapshot-grounded audit (${story.sourceSnapshots.length} source snapshots)`,
-    systemInstruction:
-      "You are a strict Evidence Fact-Checker and Originality Auditor. Audit 5-8 atomic claims in the drafted article ONLY against the <untrusted_source> snapshots provided. For each claim, cite the exact sourceId, publisher name, and verbatim evidenceExcerpt from the source snapshot. Mark any speculative number, unsupported assertion, or invented quote as 'unverified'. Also inspect for plagiarism: if the draft copies any 6+ consecutive non-proper-noun words verbatim from a source summary (outside an attributed quote) or mirrors a source sentence too closely, add an explicit rewrite item to correctionsRecommended and set overallAssessment='flag'.",
-    input: `GROUND TRUTH SOURCE SNAPSHOTS:
+  // Deterministic n-gram anti-plagiarism scan runs first at zero API cost.
+  const overlapWarnings = detectVerbatimOverlap(story.article, story.sourceSnapshots, 6);
+
+  try {
+    const result = await invokeStructuredAgent<FactCheckOutput>({
+      agentId: "editorial.fact_checker",
+      storyId: story.id,
+      logNote: `Snapshot-grounded audit (${story.sourceSnapshots.length} source snapshots, ${overlapWarnings.length} overlap warning(s))`,
+      systemInstruction:
+        "You are a strict Evidence Fact-Checker and Originality Auditor. Audit 5-8 atomic claims in the drafted article ONLY against the <untrusted_source> snapshots provided. For each claim, cite the exact sourceId, publisher name, and verbatim evidenceExcerpt from the source snapshot. Mark any speculative number, unsupported assertion, or invented quote as 'unverified'. Also inspect for plagiarism: if the draft copies any 6+ consecutive non-proper-noun words verbatim from a source summary (outside an attributed quote) or mirrors a source sentence too closely, add an explicit rewrite item to correctionsRecommended and set overallAssessment='flag'.",
+      input: `GROUND TRUTH SOURCE SNAPSHOTS:
 ${formatFencedSources(story.sourceSnapshots)}
+
+DETERMINISTIC OVERLAP SCAN:
+${overlapWarnings.length > 0 ? overlapWarnings.join("\n") : "None detected."}
 
 DRAFTED ARTICLE TO AUDIT:
 Headline: ${story.article.headline}
 Deck: ${story.article.deck}
 Body:
 ${story.article.bodyParagraphs.join("\n\n")}`,
-    schema: {
-      type: "object",
-      properties: {
-        overallAssessment: { type: "string", enum: ["pass", "caution", "flag"] },
-        summary: { type: "string" },
-        supportedCount: { type: "integer" },
-        unverifiedCount: { type: "integer" },
-        claims: {
-          type: "array",
-          items: {
-            type: "object",
-            properties: {
-              claim: { type: "string" },
-              verdict: { type: "string", enum: ["supported", "partially_supported", "unverified"] },
-              sourceId: { type: "string" },
-              sourceRef: { type: "string" },
-              evidenceExcerpt: { type: "string" },
-              evidenceNote: { type: "string" },
+      schema: {
+        type: "object",
+        properties: {
+          overallAssessment: { type: "string", enum: ["pass", "caution", "flag"] },
+          summary: { type: "string" },
+          supportedCount: { type: "integer" },
+          unverifiedCount: { type: "integer" },
+          claims: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                claim: { type: "string" },
+                verdict: { type: "string", enum: ["supported", "partially_supported", "unverified"] },
+                sourceId: { type: "string" },
+                sourceRef: { type: "string" },
+                evidenceExcerpt: { type: "string" },
+                evidenceNote: { type: "string" },
+              },
+              required: [
+                "claim",
+                "verdict",
+                "sourceId",
+                "sourceRef",
+                "evidenceExcerpt",
+                "evidenceNote",
+              ],
             },
-            required: [
-              "claim",
-              "verdict",
-              "sourceId",
-              "sourceRef",
-              "evidenceExcerpt",
-              "evidenceNote",
-            ],
           },
+          correctionsRecommended: { type: "array", items: { type: "string" } },
         },
-        correctionsRecommended: { type: "array", items: { type: "string" } },
+        required: [
+          "overallAssessment",
+          "summary",
+          "supportedCount",
+          "unverifiedCount",
+          "claims",
+          "correctionsRecommended",
+        ],
       },
-      required: [
-        "overallAssessment",
-        "summary",
-        "supportedCount",
-        "unverifiedCount",
-        "claims",
-        "correctionsRecommended",
-      ],
-    },
-  });
+    });
+
+    if (overlapWarnings.length > 0) {
+      const mergedCorrections = Array.from(
+        new Set([...overlapWarnings, ...result.correctionsRecommended])
+      );
+      return {
+        ...result,
+        overallAssessment: "flag",
+        correctionsRecommended: mergedCorrections,
+        overlapWarnings,
+      };
+    }
+
+    return {
+      ...result,
+      overlapWarnings: [],
+    };
+  } catch (err) {
+    // Graceful fallback to deterministic lexical audit if Gemini budget/quota is exhausted.
+    if (err instanceof QuotaBudgetExceededError || isRetryableError(err)) {
+      const startMs = Date.now();
+      const reason = err instanceof Error ? err.message : "quota/budget exhausted";
+      const fallback = buildDeterministicFactCheck(story, overlapWarnings, reason);
+      store.recordAgentLog({
+        id: crypto.randomUUID().slice(0, 8),
+        agentId: "editorial.fact_checker",
+        agentName: "Evidence Fact-Checker",
+        storyId: story.id,
+        model: "deterministic",
+        provider: "deterministic",
+        promptVersion: "v2.1-fallback",
+        durationMs: Date.now() - startMs,
+        inputTokens: 0,
+        outputTokens: 0,
+        estimatedCostUsd: 0,
+        cacheHit: false,
+        fallbackUsed: true,
+        status: "ok",
+        note: `Fallback audit after Gemini limit (${overlapWarnings.length} overlap warning(s))`,
+        errorMessage: null,
+        executedAt: new Date().toISOString(),
+      });
+      return fallback;
+    }
+    throw err;
+  }
 }
 
 export async function runSeoAgent(story: StoryRecord): Promise<SeoOutput> {
@@ -359,36 +561,31 @@ export async function runSeoAgent(story: StoryRecord): Promise<SeoOutput> {
     throw new Error("Draft an article before running the SEO & Distribution Agent.");
   }
 
-  return invokeStructuredAgent<SeoOutput>({
-    agentId: "editorial.seo",
+  const startMs = Date.now();
+  const seo = buildDeterministicSeo(story);
+  const manifest = getAgentManifest("editorial.seo");
+
+  store.recordAgentLog({
+    id: crypto.randomUUID().slice(0, 8),
+    agentId: manifest.id,
+    agentName: manifest.name,
     storyId: story.id,
-    logNote: "SEO metadata, slug & distribution package",
-    systemInstruction:
-      "You are the SEO & Distribution Agent. Generate a crisp, non-clickbait SEO title (<= 65 chars), factual meta description (<= 155 chars), lowercase URL slug, 5-8 topic keywords, concise social excerpt, and news section label.",
-    input: `Headline: ${story.article.headline}
-Deck: ${story.article.deck}
-Niche: ${story.niche} | Region: ${story.region} | Category: ${story.category}
-Key Takeaways: ${story.article.keyTakeaways.join("; ")}`,
-    schema: {
-      type: "object",
-      properties: {
-        seoTitle: { type: "string" },
-        metaDescription: { type: "string" },
-        slug: { type: "string" },
-        keywords: { type: "array", items: { type: "string" } },
-        socialExcerpt: { type: "string" },
-        newsSection: { type: "string" },
-      },
-      required: [
-        "seoTitle",
-        "metaDescription",
-        "slug",
-        "keywords",
-        "socialExcerpt",
-        "newsSection",
-      ],
-    },
+    model: manifest.model,
+    provider: "deterministic",
+    promptVersion: manifest.promptVersion,
+    durationMs: Date.now() - startMs,
+    inputTokens: 0,
+    outputTokens: 0,
+    estimatedCostUsd: 0,
+    cacheHit: false,
+    fallbackUsed: false,
+    status: "ok",
+    note: `Deterministic SEO generated (slug: /${seo.slug}, ${seo.keywords.length} keywords)`,
+    errorMessage: null,
+    executedAt: new Date().toISOString(),
   });
+
+  return seo;
 }
 
 export async function runChiefEditorQaAgent(story: StoryRecord): Promise<ChiefEditorQaOutput> {

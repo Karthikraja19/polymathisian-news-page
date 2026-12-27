@@ -55,18 +55,57 @@ export interface AgentManifest {
   tokenBudgetLabel: string;
 }
 
+export type ExecutionProvider =
+  | "deterministic"
+  | "local_ollama"
+  | "local_transformers"
+  | "gemini";
+
 export interface AgentExecutionLog {
   id: string;
   agentId: string;
   agentName: string;
   storyId: string;
   model: string;
+  provider?: ExecutionProvider;
   promptVersion: string;
   durationMs: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  estimatedCostUsd?: number;
+  cacheHit?: boolean;
+  fallbackUsed?: boolean;
   status: "ok" | "error";
   note: string;
   errorMessage: string | null;
   executedAt: string;
+}
+
+export interface ModelLatencySummary {
+  model: string;
+  provider: ExecutionProvider;
+  runs: number;
+  avgDurationMs: number;
+  errorCount: number;
+}
+
+export interface AiMonitoringSummary {
+  dailyBudgetUsd: number;
+  dailyRequestCap: number;
+  geminiRequestsToday: number;
+  geminiCostTodayUsd: number;
+  localRequestsToday: number;
+  deterministicRequestsToday: number;
+  cacheHitsToday: number;
+  fallbackCountToday: number;
+  totalInputTokens: number;
+  totalOutputTokens: number;
+  estimatedTotalCostUsd: number;
+  successCount: number;
+  errorCount: number;
+  localVsCloudPercent: number;
+  budgetExhausted: boolean;
+  avgLatencyByModel: ModelLatencySummary[];
 }
 
 export interface Article {
@@ -211,6 +250,7 @@ export interface FactCheckOutput {
   unverifiedCount: number;
   claims: FactCheckClaim[];
   correctionsRecommended: string[];
+  overlapWarnings?: string[];
 }
 
 export interface SeoOutput {
@@ -301,4 +341,5 @@ export interface NewsroomSnapshot {
   stats: NewsroomStats;
   agents: AgentManifest[];
   agentLogs: AgentExecutionLog[];
+  aiMonitoring?: AiMonitoringSummary;
 }

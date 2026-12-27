@@ -3,10 +3,13 @@ import path from "path";
 import crypto from "crypto";
 import type {
   AgentExecutionLog,
+  AiMonitoringSummary,
   Article,
   Category,
+  ExecutionProvider,
   FeedStatus,
   FetchLog,
+  ModelLatencySummary,
   NewsroomStats,
   Niche,
   PublishingEvent,
@@ -23,13 +26,24 @@ import {
   DB_FILE,
   FEEDS,
   FETCH_INTERVAL_MINUTES,
+  GEMINI_DAILY_BUDGET_USD,
+  GEMINI_MAX_REQUESTS_PER_DAY,
   LEGACY_DB_FILE,
   MAX_AGENT_LOGS,
+  MAX_AI_CACHE_ENTRIES,
   MAX_AUTO_REVISIONS,
   MAX_FETCH_LOGS,
   MAX_STORED_ARTICLES,
 } from "./config.ts";
 import { buildStoryClusters, canonicalizeUrl, computeSnapshotHash, extractEntities } from "./clustering.ts";
+
+interface AiCacheEntry {
+  value: unknown;
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  createdAt: string;
+}
 
 interface PersistedDatabase {
   articles: Article[];
@@ -38,6 +52,7 @@ interface PersistedDatabase {
   logs: FetchLog[];
   stories: StoryRecord[];
   agentLogs: AgentExecutionLog[];
+  aiCache?: Record<string, AiCacheEntry>;
   lastFetchAt: string | null;
 }
 
@@ -78,6 +93,7 @@ class NewsroomStore {
       logs: [],
       stories: [],
       agentLogs: [],
+      aiCache: {},
       lastFetchAt: null,
     };
     this.load();
@@ -242,6 +258,10 @@ class NewsroomStore {
         logs: Array.isArray(parsed.logs) ? (parsed.logs as FetchLog[]) : [],
         stories,
         agentLogs: Array.isArray(parsed.agentLogs) ? (parsed.agentLogs as AgentExecutionLog[]) : [],
+        aiCache:
+          parsed.aiCache && typeof parsed.aiCache === "object"
+            ? (parsed.aiCache as Record<string, AiCacheEntry>)
+            : {},
         lastFetchAt: typeof parsed.lastFetchAt === "string" ? parsed.lastFetchAt : null,
       };
 
@@ -542,6 +562,148 @@ class NewsroomStore {
       nextScheduledFetchAt: this.nextScheduledFetchAt,
       intervalMinutes: FETCH_INTERVAL_MINUTES,
       isFetching: this.isFetching,
+    };
+  }
+
+  public getCachedAiResult<T>(
+    key: string,
+    ttlMs: number
+  ): { value: T; model: string; inputTokens: number; outputTokens: number } | null {
+    const cache = this.db.aiCache;
+    if (!cache || !cache[key]) return null;
+    const entry = cache[key];
+    const ageMs = Date.now() - new Date(entry.createdAt).getTime();
+    if (Number.isNaN(ageMs) || ageMs > ttlMs) {
+      delete cache[key];
+      return null;
+    }
+    return {
+      value: entry.value as T,
+      model: entry.model,
+      inputTokens: entry.inputTokens,
+      outputTokens: entry.outputTokens,
+    };
+  }
+
+  public setCachedAiResult(
+    key: string,
+    entry: { value: unknown; model: string; inputTokens: number; outputTokens: number }
+  ): void {
+    if (!this.db.aiCache) this.db.aiCache = {};
+    this.db.aiCache[key] = {
+      ...entry,
+      createdAt: new Date().toISOString(),
+    };
+
+    const keys = Object.keys(this.db.aiCache);
+    if (keys.length > MAX_AI_CACHE_ENTRIES) {
+      keys
+        .sort(
+          (a, b) =>
+            new Date(this.db.aiCache![a].createdAt).getTime() -
+            new Date(this.db.aiCache![b].createdAt).getTime()
+        )
+        .slice(0, keys.length - MAX_AI_CACHE_ENTRIES)
+        .forEach((k) => delete this.db.aiCache![k]);
+    }
+    this.persist();
+  }
+
+  public getAiMonitoringSummary(): AiMonitoringSummary {
+    const todayUtc = new Date().toISOString().slice(0, 10);
+    let geminiRequestsToday = 0;
+    let geminiCostTodayUsd = 0;
+    let localRequestsToday = 0;
+    let deterministicRequestsToday = 0;
+    let cacheHitsToday = 0;
+    let fallbackCountToday = 0;
+    let totalInputTokens = 0;
+    let totalOutputTokens = 0;
+    let estimatedTotalCostUsd = 0;
+    let successCount = 0;
+    let errorCount = 0;
+
+    const latencyMap = new Map<
+      string,
+      { model: string; provider: ExecutionProvider; runs: number; totalMs: number; errorCount: number }
+    >();
+
+    for (const log of this.db.agentLogs) {
+      const provider: ExecutionProvider =
+        log.provider ?? (log.model === "deterministic" ? "deterministic" : "gemini");
+      const isToday = log.executedAt.slice(0, 10) === todayUtc;
+      const isCloudBillable = provider === "gemini" && !log.cacheHit;
+
+      if (log.status === "ok") successCount += 1;
+      else errorCount += 1;
+
+      totalInputTokens += log.inputTokens ?? 0;
+      totalOutputTokens += log.outputTokens ?? 0;
+      estimatedTotalCostUsd += log.estimatedCostUsd ?? 0;
+
+      if (isToday) {
+        if (log.cacheHit) cacheHitsToday += 1;
+        if (log.fallbackUsed) fallbackCountToday += 1;
+        if (isCloudBillable) {
+          geminiRequestsToday += 1;
+          geminiCostTodayUsd += log.estimatedCostUsd ?? 0;
+        } else if (provider === "local_ollama" || provider === "local_transformers") {
+          localRequestsToday += 1;
+        } else {
+          deterministicRequestsToday += 1;
+        }
+      }
+
+      const key = `${provider}:${log.model}`;
+      const existing = latencyMap.get(key) ?? {
+        model: log.model,
+        provider,
+        runs: 0,
+        totalMs: 0,
+        errorCount: 0,
+      };
+      existing.runs += 1;
+      existing.totalMs += log.durationMs;
+      if (log.status === "error") existing.errorCount += 1;
+      latencyMap.set(key, existing);
+    }
+
+    const totalToday = geminiRequestsToday + localRequestsToday + deterministicRequestsToday;
+    const localPlusDetToday = localRequestsToday + deterministicRequestsToday;
+    const localVsCloudPercent =
+      totalToday > 0 ? Math.round((localPlusDetToday / totalToday) * 100) : 0;
+
+    const budgetExhausted =
+      (GEMINI_MAX_REQUESTS_PER_DAY > 0 && geminiRequestsToday >= GEMINI_MAX_REQUESTS_PER_DAY) ||
+      (GEMINI_DAILY_BUDGET_USD > 0 && geminiCostTodayUsd >= GEMINI_DAILY_BUDGET_USD);
+
+    const avgLatencyByModel: ModelLatencySummary[] = Array.from(latencyMap.values())
+      .map((entry) => ({
+        model: entry.model,
+        provider: entry.provider,
+        runs: entry.runs,
+        avgDurationMs: entry.runs > 0 ? Math.round(entry.totalMs / entry.runs) : 0,
+        errorCount: entry.errorCount,
+      }))
+      .sort((a, b) => b.runs - a.runs);
+
+    return {
+      dailyBudgetUsd: GEMINI_DAILY_BUDGET_USD,
+      dailyRequestCap: GEMINI_MAX_REQUESTS_PER_DAY,
+      geminiRequestsToday,
+      geminiCostTodayUsd: Number(geminiCostTodayUsd.toFixed(6)),
+      localRequestsToday,
+      deterministicRequestsToday,
+      cacheHitsToday,
+      fallbackCountToday,
+      totalInputTokens,
+      totalOutputTokens,
+      estimatedTotalCostUsd: Number(estimatedTotalCostUsd.toFixed(6)),
+      successCount,
+      errorCount,
+      localVsCloudPercent,
+      budgetExhausted,
+      avgLatencyByModel,
     };
   }
 

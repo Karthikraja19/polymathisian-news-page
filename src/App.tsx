@@ -20,6 +20,7 @@ import {
 import type {
   AgentExecutionLog,
   AgentManifest,
+  AiMonitoringSummary,
   Article,
   Category,
   FeedStatus,
@@ -66,6 +67,7 @@ export default function App() {
   const [fetchLogs, setFetchLogs] = useState<FetchLog[]>([]);
   const [agents, setAgents] = useState<AgentManifest[]>([]);
   const [agentLogs, setAgentLogs] = useState<AgentExecutionLog[]>([]);
+  const [aiMonitoring, setAiMonitoring] = useState<AiMonitoringSummary | undefined>(undefined);
   const [stats, setStats] = useState<NewsroomStats>(EMPTY_STATS);
   const [isLoadingWire, setIsLoadingWire] = useState(true);
   const [isFetching, setIsFetching] = useState(false);
@@ -94,6 +96,7 @@ export default function App() {
       setStats(snap.stats);
       setAgents(snap.agents);
       setAgentLogs(snap.agentLogs);
+      setAiMonitoring(snap.aiMonitoring);
       setIsFetching(snap.stats.isFetching);
     } catch (err) {
       setBanner(err instanceof Error ? err.message : "Failed to load newsroom snapshot.");
@@ -519,6 +522,7 @@ export default function App() {
           <OpsView
             agents={agents}
             agentLogs={agentLogs}
+            aiMonitoring={aiMonitoring}
             feeds={feeds}
             fetchLogs={fetchLogs}
             stats={stats}

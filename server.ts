@@ -161,6 +161,7 @@ async function createServer() {
       stats: store.getStats(),
       agents: store.getAgents(),
       agentLogs: store.getAgentLogs(40),
+      aiMonitoring: store.getAiMonitoringSummary(),
     });
   });
 

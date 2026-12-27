@@ -14,6 +14,32 @@ export const MAX_AUTO_REVISIONS = 2;
 export const CIRCUIT_BREAKER_THRESHOLD = 3;
 export const CIRCUIT_BREAKER_COOLDOWN_MS = 45 * 60 * 1000;
 
+// Gemini budget, quota, cache & retry guardrails (configurable via env vars).
+export const GEMINI_DAILY_BUDGET_USD = Math.max(
+  0,
+  Number(process.env.GEMINI_DAILY_BUDGET_USD ?? "1.00")
+);
+export const GEMINI_MAX_REQUESTS_PER_DAY = Math.max(
+  0,
+  Number(process.env.GEMINI_MAX_REQUESTS_PER_DAY ?? "40")
+);
+export const GEMINI_REQUEST_CACHE_TTL_MS =
+  Math.max(1, Number(process.env.GEMINI_REQUEST_CACHE_TTL_HOURS ?? "24")) * 60 * 60 * 1000;
+export const GEMINI_MAX_RETRIES = Math.min(
+  5,
+  Math.max(0, Number(process.env.GEMINI_MAX_RETRIES ?? "2"))
+);
+export const MAX_AI_CACHE_ENTRIES = 200;
+
+// Estimated USD cost per 1M tokens for monitoring dashboards.
+export const MODEL_PRICING_PER_1M: Record<string, { input: number; output: number }> = {
+  "gemini-helium": { input: 0.3, output: 2.5 },
+  "gemini-3.5-flash-lite": { input: 0.075, output: 0.3 },
+  "deterministic": { input: 0, output: 0 },
+  "local_ollama": { input: 0, output: 0 },
+  "local_transformers": { input: 0, output: 0 },
+};
+
 export const NICHES: Niche[] = ["Finance", "Technology", "Business"];
 
 export const CATEGORIES: Category[] = [
@@ -110,12 +136,12 @@ export const AGENT_REGISTRY: AgentManifest[] = [
     name: "SEO & Distribution Agent",
     role: "seo",
     niche: "All",
-    description: "Generates canonical slugs, meta descriptions, topic keywords, and NewsArticle metadata.",
-    model: "gemini-3.5-flash-lite",
+    description: "Deterministic slug, meta description, keyword extraction, and NewsArticle metadata (0 AI tokens).",
+    model: "deterministic",
     thinkingLevel: "minimal",
-    promptVersion: "v2.0.0",
-    scheduleLabel: "Pre-publication",
-    tokenBudgetLabel: "8k tokens / run",
+    promptVersion: "v2.1-deterministic",
+    scheduleLabel: "Pre-publication (0 cost)",
+    tokenBudgetLabel: "0 tokens / run",
   },
 ];
 

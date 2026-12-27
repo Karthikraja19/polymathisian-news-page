@@ -193,10 +193,25 @@ PUBLISHED ──(Post correction)──▶ UPDATED
 
 ---
 
-## 8. Future Scaling Roadmap (Phase 2+)
+## 8. Hybrid Pretrained-Model Architecture (Implemented)
 
-1. **Database Upgrade:** Migrate `server/store.ts` from `data/newsroom.json` to **PostgreSQL + `pgvector`** for multi-user concurrency, vector similarity clustering, and SQL analytics.
-2. **Semantic Clustering & Decisions API:** Pair exact deduplication with embedding vectors and calibrated rubric scoring gates before full drafting.
-3. **Authentication & RBAC:** Separate `public_reader`, `editor`, `managing_editor`, and `admin` roles on backend routes before opening multi-editor access.
-4. **Durable Job Queue:** Replace in-process async pipeline requests with a durable DB/Redis worker queue and dead-letter replay for large batch runs.
-5. **Expanded Niches & Rich Media:** Add Science, Energy, and World News manifests, editorial image generation, and automated daily audio/newsletter digests.
+To minimize Gemini API dependency, POLYMATHISIAN runs a **two-tier hybrid stack** sharing the same `data/newsroom.json` schema and 11 RSS feeds:
+
+- **Live Node/Express App (`server/`):** Deterministic SEO (`editorial.seo`), 6-word n-gram anti-plagiarism scan (`server/deterministic.ts`), SHA-256 request caching, daily request/USD budget caps, exponential backoff retries, deterministic lexical fallback, and the **AI Monitoring & Cost Guardrails** dashboard inside **Ops**.
+- **Modular Python Engine (`python_engine/`):**
+  - `news_collector.py`, `news_cleaner.py`, `importance_ranker.py` — deterministic ingestion, canonicalization, hashing, and scoring.
+  - `deduplication_service.py` — CPU-pinned `all-MiniLM-L6-v2` semantic clustering + optional `BAAI/bge-small-en-v1.5` retrieval.
+  - `sentiment_service.py` — CPU-pinned `ProsusAI/finbert` sentiment + confidence (lexicon fallback).
+  - `local_llm_service.py` & `news_classifier.py` — quantized `qwen2.5:3b` via Ollama (sole GPU resident on 4 GB RTX 3050 VRAM with automatic `num_gpu=0` CPU fallback).
+  - `gemini_editorial_service.py` & `model_router.py` — budget-capped Gemini synthesis with caching, backoff, checkpoints, and automatic local fallback.
+  - `publishing_service.py`, `pipeline.py`, `api.py` — idempotent human approval gate, FastAPI endpoints, and `/metrics/ai`.
+- **Environment Isolation:** Separate templates (`.env.local-win.example`, `.env.prod-hybrid.example`, `.env.prod-fallback.example`) and `Dockerfile.python` prevent Cloud Run production configs from ever pointing to laptop `localhost`.
+
+---
+
+## 9. Next Scaling Steps (Post-MVP)
+
+1. **Database Upgrade:** Migrate both `server/store.ts` and `python_engine/storage.py` to **PostgreSQL + `pgvector`** for multi-user concurrency and vector indexing.
+2. **Authentication & RBAC:** Separate `public_reader`, `editor`, `managing_editor`, and `admin` roles on backend routes before opening multi-editor access.
+3. **Durable Job Queue:** Replace in-process async requests with a DB/Redis worker queue and dead-letter replay.
+4. **Expanded Niches & Media:** Add Science, Energy, and World News feeds, editorial imagery, and daily newsletter/audio digests.
