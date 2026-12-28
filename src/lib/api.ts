@@ -136,3 +136,7 @@ export async function removeStory(storyId: string): Promise<void> {
     method: "DELETE",
   });
 }
+
+export async function fetchLocalServiceStatus(): Promise<import("./types").LocalServiceStatus> {
+  return requestJson<import("./types").LocalServiceStatus>("/api/system/local-status");
+}

@@ -1,0 +1,11 @@
+Revise the draft article below based strictly on the human editor feedback and original evidence pack.
+Do not invent facts, numbers, or links. Preserve attribution to approved publishers. Return valid JSON only.
+
+EDITOR FEEDBACK:
+{feedback}
+
+EVIDENCE PACK:
+{evidence_pack}
+
+CURRENT DRAFT:
+{draft}

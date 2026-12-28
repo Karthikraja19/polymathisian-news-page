@@ -125,7 +125,50 @@ npm start
 
 ## Security & Originality
 
-- **Prompt-Injection Fencing:** All external RSS headlines and summaries are wrapped inside inert `<untrusted_source>` and `<related_archive>` XML delimiters before being passed to Gemini.
-- **Server-Side AI Only:** `@google/genai` runs strictly inside `server/ai.ts` using `store: false` and structured JSON schema responses.
-- **Anti-Plagiarism Policy:** Articles are independently synthesized with explicit publisher attribution; the Fact-Checker flags verbatim overlap alongside unverified claims to trigger automatic rewrites.
+- **Prompt-Injection Fencing:** All external RSS headlines and summaries are wrapped inside inert `<untrusted_source>` and `<related_archive>` XML delimiters before being passed to Gemini or Qwen.
+- **Server-Side AI Only:** `@google/genai` runs strictly on the server with `store: false`, daily request/USD caps, input-hash caching, exponential backoff, and structured JSON schema responses.
+- **Anti-Plagiarism Policy:** Deterministic 6-word n-gram scanning runs before fact-checking and automatically triggers rewrites on verbatim overlap outside attributed quotes.
 - **Reader Privacy & Cleanliness:** Internal snapshot hashes, backend IDs, and raw JSON-LD are kept inside the internal **Desk** and excluded from public reader pages.
+
+---
+
+## Hybrid Python Pretrained-Model Engine (`python_engine/`)
+
+A modular Python orchestration engine coexists alongside the live React + Express app (sharing the exact same `data/newsroom.json` schema and 11 approved RSS feeds) to offload routine ML work from Gemini onto pretrained open-source models:
+
+- **Deduplication & Semantic Clustering (`deduplication_service.py`):** Exact URL/SHA-256 dedupe + CPU-pinned `all-MiniLM-L6-v2` (optional `BAAI/bge-small-en-v1.5` retrieval via `ENABLE_BGE_RETRIEVAL=true`).
+- **Financial Sentiment (`sentiment_service.py`):** CPU-pinned `ProsusAI/finbert` (`positive`/`negative`/`neutral` + confidence) with deterministic lexicon fallback.
+- **Categorization & Extraction (`local_llm_service.py`, `news_classifier.py`):** Quantized `qwen2.5:3b` via Ollama (sole GPU resident on 4 GB VRAM, automatic `num_gpu=0` CPU fallback if VRAM is insufficient).
+- **Deterministic Pipeline Services:** `news_collector.py`, `news_cleaner.py`, `importance_ranker.py`, `publishing_service.py`.
+- **Guardrailed Cloud Routing:** `gemini_editorial_service.py` + `model_router.py` restrict Gemini to selected high-value research/drafting with daily caps, caching, retries, checkpoints, and automatic fallback to local Qwen/deterministic mode.
+- **FastAPI Companion (`api.py`):** Exposes `/health`, `/metrics/ai`, `/feeds/fetch`, `/clusters/{id}/produce`, `/stories`, and `/stories/{id}/transition`.
+
+### Local Windows 11 Setup (Miniconda + RTX 3050 4 GB VRAM)
+
+```powershell
+& "C:\Users\karth\miniconda3\Scripts\conda.exe" env create -f python_engine\environment.yml
+& "C:\Users\karth\miniconda3\Scripts\activate.bat" polymathisian
+ollama pull qwen2.5:3b
+Copy-Item .env.local-win.example .env -Force
+
+# Run unit + integration tests
+pytest python_engine/tests
+
+# Run one hybrid ingestion + enrichment cycle
+python -m python_engine.pipeline
+
+# Start the FastAPI companion service
+uvicorn python_engine.api:app --host 127.0.0.1 --port 8000
+```
+
+### Deployment Profiles (No `localhost` Assumptions on Cloud Run)
+
+- **`.env.local-win.example`:** Windows 11 laptop (`all-MiniLM-L6-v2` + `FinBERT` on CPU, `qwen2.5:3b` on RTX 3050 via `http://127.0.0.1:11434`).
+- **`.env.prod-hybrid.example`:** Google Cloud Run paired with an externally hosted inference endpoint (`OLLAMA_BASE_URL`) via `Dockerfile.python`.
+- **`.env.prod-fallback.example`:** Standalone Cloud Run fallback (`LOCAL_LLM_ENABLED=false`) using deterministic SEO, n-gram anti-plagiarism, ranking, and strictly capped/cached Gemini calls.
+
+### Node Unit Tests
+
+```bash
+node --test server/deterministic.test.ts
+```

@@ -25,9 +25,9 @@ interface WireViewProps {
   onToggleSelectMany: (articleIds: string[]) => void;
   onClearSelection: () => void;
   onOpenClusterInDesk: (cluster: StoryCluster) => void;
-  onOpenArticlesInDesk: (articles: Article[]) => void;
-  onRunPipelineForArticles: (articles: Article[]) => Promise<void>;
-  onRunSeparatePipelines: (articles: Article[]) => Promise<void>;
+  onOpenArticlesInDesk: (articleIds: string[]) => void;
+  onRunPipelineForArticles: (articleIds: string[]) => Promise<void>;
+  onRunSeparatePipelines: (articleIds: string[]) => Promise<void>;
   onDiscoverBrief: () => Promise<void>;
   isDiscovering: boolean;
   isLoading: boolean;
@@ -69,7 +69,6 @@ export function WireView({
   const [viewMode, setViewMode] = useState<"clusters" | "articles">("clusters");
   const [heroError, setHeroError] = useState(false);
 
-  const selectedArticles = articles.filter((a) => selectedIds.includes(a.id));
   const todayFormatted = new Intl.DateTimeFormat("en-GB", {
     weekday: "long",
     day: "numeric",
@@ -321,10 +320,10 @@ export function WireView({
               <span className="font-mono font-semibold text-cyan-accent tabular-nums">
                 {selectedIds.length}
               </span>{" "}
-              {selectedIds.length === 1 ? "source selected" : "sources selected"}
+              {selectedIds.length === 1 ? "item selected" : "items selected"}
               {selectedIds.length > 1
-                ? " — combine into 1 dossier or queue separately for approval (first 3)."
-                : " — run all 6 agents and send to Approval List."}
+                ? ` — runs separate pipelines for all ${Math.min(selectedIds.length, 15)} items in Approval List, or combine into 1 dossier.`
+                : " — runs all 6 stages and sends to Approval List."}
             </p>
             <div className="flex flex-wrap items-center gap-2.5">
               <button
@@ -337,27 +336,31 @@ export function WireView({
               </button>
               <button
                 type="button"
-                onClick={() => onOpenArticlesInDesk(selectedArticles)}
+                onClick={() => onOpenArticlesInDesk(selectedIds)}
                 disabled={isRunningPipeline}
                 className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-rule-strong bg-surface px-3.5 py-1.5 text-xs font-medium text-ink whitespace-nowrap hover:bg-paper disabled:opacity-60"
               >
                 <PenLine className="h-3.5 w-3.5" />
                 Open in Desk
               </button>
-              {selectedArticles.length > 1 && (
+              {selectedIds.length > 1 && (
                 <button
                   type="button"
-                  onClick={() => void onRunSeparatePipelines(selectedArticles)}
+                  onClick={() => void onRunPipelineForArticles(selectedIds)}
                   disabled={isRunningPipeline}
                   className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-cyan-accent/50 bg-surface px-3.5 py-1.5 text-xs font-medium text-cyan-accent whitespace-nowrap hover:bg-paper disabled:opacity-60"
                 >
-                  <Play className="h-3.5 w-3.5" />
-                  Run Separately ({Math.min(selectedArticles.length, 3)})
+                  <Layers className="h-3.5 w-3.5" />
+                  Combine into 1 ({Math.min(selectedIds.length, 12)})
                 </button>
               )}
               <button
                 type="button"
-                onClick={() => void onRunPipelineForArticles(selectedArticles)}
+                onClick={() =>
+                  void (selectedIds.length > 1
+                    ? onRunSeparatePipelines(selectedIds)
+                    : onRunPipelineForArticles(selectedIds))
+                }
                 disabled={isRunningPipeline}
                 className="inline-flex cursor-pointer items-center gap-2 rounded-md bg-lapis px-3.5 py-1.5 text-xs font-medium text-white whitespace-nowrap hover:bg-lapis-hover disabled:opacity-60"
               >
@@ -368,8 +371,8 @@ export function WireView({
                 )}
                 {isRunningPipeline
                   ? "Running pipeline..."
-                  : selectedArticles.length > 1
-                  ? `Combine & Run (${Math.min(selectedArticles.length, 8)})`
+                  : selectedIds.length > 1
+                  ? `Run All Pipelines (${Math.min(selectedIds.length, 15)})`
                   : "Run Full Pipeline"}
               </button>
             </div>
@@ -592,7 +595,7 @@ export function WireView({
                   <div className="flex items-center gap-4 lg:col-span-2 lg:justify-end">
                     <button
                       type="button"
-                      onClick={() => onOpenArticlesInDesk([article])}
+                      onClick={() => onOpenArticlesInDesk([article.id])}
                       className="cursor-pointer text-xs font-medium text-cyan-accent whitespace-nowrap hover:text-ink"
                     >
                       Open in Desk

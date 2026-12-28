@@ -1,0 +1,16 @@
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PORT=8080 \
+    DEPLOYMENT_PROFILE=prod_hybrid
+
+WORKDIR /app
+
+COPY python_engine/requirements.txt ./requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY python_engine ./python_engine
+
+EXPOSE 8080
+CMD ["sh", "-c", "uvicorn python_engine.api:app --host 0.0.0.0 --port ${PORT}"]

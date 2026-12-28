@@ -7,16 +7,19 @@ import {
   statusColorClass,
 } from "../lib/format";
 
+export type QueueFilter = "all" | "active" | "review" | "approved" | "published" | "closed";
+
 interface QueueViewProps {
   stories: StoryRecord[];
+  filter: QueueFilter;
+  onFilterChange: (filter: QueueFilter) => void;
   onOpenStory: (storyId: string) => void;
   onTransition: (storyId: string, status: StoryStatus, note: string) => Promise<void>;
+  onBulkTransition: (storyIds: string[], status: StoryStatus) => Promise<void>;
   onDeleteStory: (storyId: string) => Promise<void>;
   transitioningStoryId: string | null;
   transitioningStatus: StoryStatus | null;
 }
-
-type QueueFilter = "all" | "active" | "review" | "approved" | "published" | "closed";
 
 const ACTIVE_STATUSES: StoryStatus[] = [
   "discovered",
@@ -52,15 +55,42 @@ const FILTERS: Array<{ id: QueueFilter; label: string }> = [
 
 export function QueueView({
   stories,
+  filter,
+  onFilterChange,
   onOpenStory,
   onTransition,
+  onBulkTransition,
   onDeleteStory,
   transitioningStoryId,
   transitioningStatus,
 }: QueueViewProps) {
-  const [filter, setFilter] = useState<QueueFilter>("all");
+  const [bulkBusy, setBulkBusy] = useState(false);
 
   const filtered = stories.filter((s) => matchesFilter(s.status, filter));
+  const approvableIds = filtered
+    .filter(
+      (s) =>
+        Boolean(s.article) &&
+        s.status !== "approved" &&
+        s.status !== "published" &&
+        s.status !== "updated" &&
+        s.status !== "retracted" &&
+        s.status !== "rejected"
+    )
+    .map((s) => s.id);
+  const publishableIds = filtered
+    .filter((s) => Boolean(s.article) && s.status === "approved")
+    .map((s) => s.id);
+
+  const runBulk = async (ids: string[], status: StoryStatus) => {
+    if (ids.length === 0) return;
+    setBulkBusy(true);
+    try {
+      await onBulkTransition(ids, status);
+    } finally {
+      setBulkBusy(false);
+    }
+  };
 
   return (
     <div className="space-y-8">
@@ -71,39 +101,68 @@ export function QueueView({
         </h1>
         <p className="mt-2 max-w-[66ch] text-[15px] leading-relaxed text-ink-muted">
           Track every story through research, ranking, drafting, verification, human approval, and
-          live publication. Multi-source runs display all included source headlines below.
+          live publication. Approve or publish items individually or use the batch actions below.
         </p>
       </div>
 
-      <div
-        className="inline-flex flex-wrap items-center gap-1 rounded-md border border-rule bg-surface p-1"
-        role="group"
-        aria-label="Filter stories by workflow state"
-      >
-        {FILTERS.map((f) => {
-          const count = stories.filter((s) => matchesFilter(s.status, f.id)).length;
-          return (
-            <button
-              key={f.id}
-              type="button"
-              onClick={() => setFilter(f.id)}
-              className={`cursor-pointer rounded px-3.5 py-1.5 text-xs font-medium whitespace-nowrap ${
-                filter === f.id
-                  ? "bg-lapis text-white"
-                  : "text-ink-muted hover:bg-paper hover:text-ink"
-              }`}
-            >
-              {f.label}{" "}
-              <span
-                className={`ml-1 font-mono tabular-nums ${
-                  filter === f.id ? "text-white/80" : "text-ink-subtle"
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div
+          className="inline-flex flex-wrap items-center gap-1 rounded-md border border-rule bg-surface p-1"
+          role="group"
+          aria-label="Filter stories by workflow state"
+        >
+          {FILTERS.map((f) => {
+            const count = stories.filter((s) => matchesFilter(s.status, f.id)).length;
+            return (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => onFilterChange(f.id)}
+                className={`cursor-pointer rounded px-3.5 py-1.5 text-xs font-medium whitespace-nowrap ${
+                  filter === f.id
+                    ? "bg-lapis text-white"
+                    : "text-ink-muted hover:bg-paper hover:text-ink"
                 }`}
               >
-                {count}
-              </span>
-            </button>
-          );
-        })}
+                {f.label}{" "}
+                <span
+                  className={`ml-1 font-mono tabular-nums ${
+                    filter === f.id ? "text-white/80" : "text-ink-subtle"
+                  }`}
+                >
+                  {count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {(approvableIds.length > 1 || publishableIds.length > 1) && (
+          <div className="flex flex-wrap items-center gap-2">
+            {approvableIds.length > 1 && (
+              <button
+                type="button"
+                disabled={bulkBusy || Boolean(transitioningStoryId)}
+                onClick={() => void runBulk(approvableIds, "approved")}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-forest/45 bg-forest/15 px-3.5 py-1.5 text-xs font-medium text-forest-text whitespace-nowrap hover:bg-forest/25 disabled:opacity-60"
+              >
+                {bulkBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
+                Approve All ({approvableIds.length})
+              </button>
+            )}
+            {publishableIds.length > 1 && (
+              <button
+                type="button"
+                disabled={bulkBusy || Boolean(transitioningStoryId)}
+                onClick={() => void runBulk(publishableIds, "published")}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-forest px-3.5 py-1.5 text-xs font-medium text-white whitespace-nowrap hover:opacity-90 disabled:opacity-60"
+              >
+                {bulkBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                Publish All Approved ({publishableIds.length})
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {filtered.length === 0 ? (

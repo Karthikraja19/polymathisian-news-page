@@ -14,6 +14,7 @@ import { CATEGORIES, FETCH_INTERVAL_MINUTES, MAX_AUTO_REVISIONS } from "./server
 import { fetchAllFeeds } from "./server/rss.ts";
 import { store } from "./server/store.ts";
 import {
+  getLocalServiceStatus,
   runAutonomousPipeline,
   runChiefEditorQaAgent,
   runChiefEditorRanking,
@@ -21,28 +22,28 @@ import {
   runJournalistAgent,
   runResearchAgent,
   runSeoAgent,
-} from "./server/ai.ts";
+} from "./server/local-ai.ts";
 
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === "production";
 
 function parseAiError(err: unknown): { status: number; message: string } {
-  const raw = err instanceof Error ? err.message : "Unexpected AI service error.";
-  if (raw.includes("GEMINI_API_KEY")) {
-    return { status: 400, message: raw };
-  }
-  if (raw.includes("PERMISSION_DENIED") || raw.includes("403") || raw.includes("API_KEY_INVALID")) {
-    return {
-      status: 403,
-      message: "Gemini API key was rejected. Check your key in Settings > Secrets.",
-    };
-  }
-  if (raw.includes("RESOURCE_EXHAUSTED") || raw.includes("429")) {
-    return {
-      status: 429,
-      message:
-        "Gemini API quota reached. Wait briefly or check your billing quota in Settings > Secrets.",
-    };
+  let raw = "Unexpected AI service error.";
+  if (err instanceof Error && err.message.trim()) {
+    raw = err.message.trim();
+  } else if (typeof err === "string" && err.trim()) {
+    raw = err.trim();
+  } else if (err && typeof err === "object") {
+    const obj = err as Record<string, unknown>;
+    const nestedMsg =
+      obj.error && typeof obj.error === "object"
+        ? (obj.error as Record<string, unknown>).message
+        : undefined;
+    if (typeof obj.message === "string" && obj.message.trim()) {
+      raw = obj.message.trim();
+    } else if (typeof nestedMsg === "string" && nestedMsg.trim()) {
+      raw = nestedMsg.trim();
+    }
   }
   return { status: 500, message: raw };
 }
@@ -154,13 +155,14 @@ async function createServer() {
     const search = typeof req.query.search === "string" ? req.query.search : "";
 
     res.json({
-      articles: store.getArticles({ niche, region, category, search, limit: 240 }),
-      clusters: store.getClusters({ niche, region, category, search, limit: 60 }),
+      articles: store.getArticles({ niche, region, category, search, limit: 240, excludeCompleted: true }),
+      clusters: store.getClusters({ niche, region, category, search, limit: 60, excludeCompleted: true }),
       feeds: store.getFeedStatuses(),
       logs: store.getFetchLogs(20),
       stats: store.getStats(),
       agents: store.getAgents(),
       agentLogs: store.getAgentLogs(40),
+      aiMonitoring: store.getAiMonitoringSummary(),
     });
   });
 
@@ -179,13 +181,25 @@ async function createServer() {
     }
   });
 
+  // ── Local-First AI Services Health & Job Queue ───────────────────────
+
+  app.get("/api/system/local-status", async (_req, res) => {
+    try {
+      const status = await getLocalServiceStatus();
+      res.json(status);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Could not probe local services.";
+      res.status(500).json({ error: message });
+    }
+  });
+
   // ── Autonomous Niche Brief Discovery ──────────────────────────────────
 
   app.post("/api/newsroom/discover-briefs", async (req, res) => {
     const body = req.body as { niche?: Niche | "All"; maxStories?: number };
     const limit = Math.min(Math.max(Number(body.maxStories || 1), 1), 3);
     const candidates = store
-      .getClusters({ niche: body.niche ?? "All", limit: 30 })
+      .getClusters({ niche: body.niche ?? "All", limit: 30, excludeCompleted: true })
       .filter((c) => !c.briefedStoryId)
       .slice(0, limit);
 
@@ -275,7 +289,7 @@ async function createServer() {
       }
 
       const story = createStoryFromSources({
-        articleIds: Array.isArray(body.articleIds) ? body.articleIds.slice(0, 8) : [],
+        articleIds: Array.isArray(body.articleIds) ? body.articleIds.slice(0, 12) : [],
         topicTitle: body.topicTitle,
         niche: body.niche,
         region: body.region,

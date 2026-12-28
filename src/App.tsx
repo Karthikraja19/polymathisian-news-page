@@ -3,7 +3,7 @@ import { Header, type NavTab } from "./components/Header";
 import { EditionView } from "./components/EditionView";
 import { WireView } from "./components/WireView";
 import { DeskView } from "./components/DeskView";
-import { QueueView } from "./components/QueueView";
+import { QueueView, type QueueFilter } from "./components/QueueView";
 import { OpsView } from "./components/OpsView";
 import {
   createStoryDossier,
@@ -20,6 +20,7 @@ import {
 import type {
   AgentExecutionLog,
   AgentManifest,
+  AiMonitoringSummary,
   Article,
   Category,
   FeedStatus,
@@ -66,6 +67,7 @@ export default function App() {
   const [fetchLogs, setFetchLogs] = useState<FetchLog[]>([]);
   const [agents, setAgents] = useState<AgentManifest[]>([]);
   const [agentLogs, setAgentLogs] = useState<AgentExecutionLog[]>([]);
+  const [aiMonitoring, setAiMonitoring] = useState<AiMonitoringSummary | undefined>(undefined);
   const [stats, setStats] = useState<NewsroomStats>(EMPTY_STATS);
   const [isLoadingWire, setIsLoadingWire] = useState(true);
   const [isFetching, setIsFetching] = useState(false);
@@ -77,6 +79,7 @@ export default function App() {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
   const [runningAgent, setRunningAgent] = useState<AgentStage | null>(null);
+  const [queueFilter, setQueueFilter] = useState<QueueFilter>("all");
   const [transitioningStoryId, setTransitioningStoryId] = useState<string | null>(null);
   const [transitioningStatus, setTransitioningStatus] = useState<StoryStatus | null>(null);
   const [isDiscovering, setIsDiscovering] = useState(false);
@@ -94,6 +97,7 @@ export default function App() {
       setStats(snap.stats);
       setAgents(snap.agents);
       setAgentLogs(snap.agentLogs);
+      setAiMonitoring(snap.aiMonitoring);
       setIsFetching(snap.stats.isFetching);
     } catch (err) {
       setBanner(err instanceof Error ? err.message : "Failed to load newsroom snapshot.");
@@ -178,16 +182,36 @@ export default function App() {
     }
   };
 
-  const handleOpenArticles = async (selected: Article[]) => {
-    if (selected.length === 0) return;
+  const resolveMetaForArticleId = (articleId: string) => {
+    const art = articles.find((a) => a.id === articleId);
+    if (art) {
+      return {
+        topicTitle: art.title,
+        niche: art.niche,
+        region: art.region,
+        category: art.category,
+      };
+    }
+    const cluster = clusters.find((c) => c.leadArticleId === articleId);
+    if (cluster) {
+      return {
+        topicTitle: cluster.leadTitle,
+        niche: cluster.niche,
+        region: cluster.region,
+        category: cluster.category,
+      };
+    }
+    return {};
+  };
+
+  const handleOpenArticles = async (articleIds: string[]) => {
+    if (articleIds.length === 0) return;
     setAiError(null);
     try {
+      const meta = resolveMetaForArticleId(articleIds[0]);
       const story = await createStoryDossier({
-        articleIds: selected.map((a) => a.id),
-        topicTitle: selected[0].title,
-        niche: selected[0].niche,
-        region: selected[0].region,
-        category: selected[0].category,
+        articleIds: articleIds.slice(0, 12),
+        ...meta,
       });
       setStories((prev) => [story, ...prev.filter((s) => s.id !== story.id)]);
       setActiveStoryId(story.id);
@@ -209,29 +233,33 @@ export default function App() {
     });
   };
 
-  const handleRunPipelineForArticles = async (selected: Article[]) => {
-    if (selected.length === 0) return;
+  const handleRunPipelineForArticles = async (articleIds: string[]) => {
+    if (articleIds.length === 0) return;
+    const batch = articleIds.slice(0, 12);
     setAiError(null);
-    setBanner(`Starting full 6-agent pipeline combining ${Math.min(selected.length, 8)} source(s)...`);
+    setBanner(
+      batch.length === 1
+        ? "Running full 6-stage pipeline..."
+        : `Running combined 6-stage pipeline across ${batch.length} sources...`
+    );
     setRunningAgent("pipeline");
     try {
+      const meta = resolveMetaForArticleId(batch[0]);
       const story = await createStoryDossier({
-        articleIds: selected.slice(0, 8).map((a) => a.id),
-        topicTitle: selected[0].title,
-        niche: selected[0].niche,
-        region: selected[0].region,
-        category: selected[0].category,
+        articleIds: batch,
+        ...meta,
       });
       setStories((prev) => [story, ...prev.filter((s) => s.id !== story.id)]);
       setActiveStoryId(story.id);
       setSelectedIds([]);
-      setActiveTab("desk");
+      setQueueFilter("review");
+      setActiveTab("queue");
 
       const res = await runStoryAgent(story.id, "pipeline");
       setStories((prev) => prev.map((s) => (s.id === res.story.id ? res.story : s)));
       setAgentLogs(res.agentLogs);
       setBanner(
-        `Full pipeline finished for "${res.story.article?.headline || res.story.topicTitle}" — added to Queue → Needs Approval.`
+        `Pipeline finished for "${res.story.article?.headline || res.story.topicTitle}" — ready in Needs Approval.`
       );
       void loadSnapshot();
       void loadStories();
@@ -245,53 +273,64 @@ export default function App() {
     }
   };
 
-  const handleRunSeparatePipelines = async (selected: Article[]) => {
-    const batch = selected.slice(0, 3);
+  const handleRunSeparatePipelines = async (articleIds: string[]) => {
+    const batch = Array.from(new Set(articleIds)).slice(0, 15);
     if (batch.length === 0) return;
     setAiError(null);
     setRunningAgent("pipeline");
     setSelectedIds([]);
+    setQueueFilter("review");
     setActiveTab("queue");
 
     let completed = 0;
+    const failed: string[] = [];
+
     try {
       const createdStories: StoryRecord[] = [];
-      for (const art of batch) {
-        const story = await createStoryDossier({
-          articleIds: [art.id],
-          topicTitle: art.title,
-          niche: art.niche,
-          region: art.region,
-          category: art.category,
-        });
-        createdStories.push(story);
+      for (const artId of batch) {
+        try {
+          const meta = resolveMetaForArticleId(artId);
+          const story = await createStoryDossier({
+            articleIds: [artId],
+            ...meta,
+          });
+          createdStories.push(story);
+        } catch (err) {
+          failed.push(err instanceof Error ? err.message : artId);
+        }
       }
-      setStories((prev) => [
-        ...createdStories,
-        ...prev.filter((s) => !createdStories.some((c) => c.id === s.id)),
-      ]);
-      setActiveStoryId(createdStories[0].id);
+
+      if (createdStories.length > 0) {
+        setStories((prev) => [
+          ...createdStories,
+          ...prev.filter((s) => !createdStories.some((c) => c.id === s.id)),
+        ]);
+        setActiveStoryId(createdStories[0].id);
+      }
 
       for (let i = 0; i < createdStories.length; i += 1) {
         const target = createdStories[i];
         setBanner(
-          `Running pipeline ${i + 1} of ${createdStories.length}: "${target.topicTitle.slice(0, 72)}"...`
+          `Running pipeline ${i + 1} of ${createdStories.length}: "${target.topicTitle.slice(0, 68)}"...`
         );
-        const res = await runStoryAgent(target.id, "pipeline");
-        setStories((prev) => prev.map((s) => (s.id === res.story.id ? res.story : s)));
-        setAgentLogs(res.agentLogs);
-        completed += 1;
+        try {
+          const res = await runStoryAgent(target.id, "pipeline");
+          setStories((prev) => prev.map((s) => (s.id === res.story.id ? res.story : s)));
+          setAgentLogs(res.agentLogs);
+          completed += 1;
+        } catch (err) {
+          failed.push(
+            `${target.topicTitle.slice(0, 40)}: ${err instanceof Error ? err.message : "failed"}`
+          );
+        }
       }
 
       setBanner(
-        `Completed ${completed} of ${createdStories.length} separate pipelines — all are ready in Queue → Needs Approval.`
+        failed.length === 0
+          ? `Completed all ${completed} pipelines — every item is ready below in Needs Approval.`
+          : `Completed ${completed} of ${batch.length} pipelines (${failed.length} failed: ${failed[0]}).`
       );
       void loadSnapshot();
-      void loadStories();
-    } catch (err) {
-      const message = err instanceof Error ? err.message : "Batch pipeline run failed.";
-      setAiError(message);
-      setBanner(`${completed} completed before error: ${message}`);
       void loadStories();
     } finally {
       setRunningAgent(null);
@@ -346,6 +385,10 @@ export default function App() {
     try {
       const updated = await transitionStoryStatus(storyId, status, note);
       setStories((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+      if (status === "approved" || status === "scheduled" || status === "published" || status === "updated") {
+        const doneIds = new Set(updated.sourceArticleIds);
+        setSelectedIds((prev) => prev.filter((id) => !doneIds.has(id)));
+      }
       const pub = await fetchPublicArticles();
       setPublished(pub);
       void loadSnapshot();
@@ -370,6 +413,45 @@ export default function App() {
     } finally {
       setTransitioningStoryId(null);
       setTransitioningStatus(null);
+    }
+  };
+
+  const handleBulkTransition = async (storyIds: string[], status: StoryStatus) => {
+    setAiError(null);
+    let updatedCount = 0;
+    for (const sid of storyIds) {
+      setTransitioningStoryId(sid);
+      setTransitioningStatus(status);
+      try {
+        const existing = stories.find((s) => s.id === sid);
+        const updated = await transitionStoryStatus(sid, status, existing?.humanNotes || "");
+        setStories((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+        updatedCount += 1;
+      } catch {
+        // Continue transitioning remaining items.
+      }
+    }
+    setTransitioningStoryId(null);
+    setTransitioningStatus(null);
+    if (status === "approved" || status === "scheduled" || status === "published" || status === "updated") {
+      const doneIds = new Set<string>();
+      for (const sid of storyIds) {
+        const st = stories.find((s) => s.id === sid);
+        st?.sourceArticleIds.forEach((id) => doneIds.add(id));
+      }
+      setSelectedIds((prev) => prev.filter((id) => !doneIds.has(id)));
+    }
+    const pub = await fetchPublicArticles();
+    setPublished(pub);
+    void loadSnapshot();
+    if (status === "approved") {
+      setQueueFilter("approved");
+      setBanner(`Approved ${updatedCount} of ${storyIds.length} stories — ready to publish.`);
+    } else if (status === "published") {
+      setQueueFilter("published");
+      setBanner(`Published ${updatedCount} of ${storyIds.length} stories to the public Edition.`);
+    } else {
+      setBanner(`Updated ${updatedCount} stories.`);
     }
   };
 
@@ -503,12 +585,15 @@ export default function App() {
         {!readerMode && activeTab === "queue" && (
           <QueueView
             stories={stories}
+            filter={queueFilter}
+            onFilterChange={setQueueFilter}
             onOpenStory={(id) => {
               setActiveStoryId(id);
               setActiveTab("desk");
               setAiError(null);
             }}
             onTransition={handleTransition}
+            onBulkTransition={handleBulkTransition}
             onDeleteStory={handleDeleteStory}
             transitioningStoryId={transitioningStoryId}
             transitioningStatus={transitioningStatus}
@@ -519,6 +604,7 @@ export default function App() {
           <OpsView
             agents={agents}
             agentLogs={agentLogs}
+            aiMonitoring={aiMonitoring}
             feeds={feeds}
             fetchLogs={fetchLogs}
             stats={stats}

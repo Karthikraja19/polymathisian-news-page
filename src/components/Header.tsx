@@ -29,7 +29,10 @@ export function Header({ activeTab, onTabChange, onFetchNow, isFetching }: Heade
           POLYMATHISIAN
         </button>
 
-        <nav className="flex items-center gap-6 overflow-x-auto sm:gap-8" aria-label="Primary navigation">
+        <nav
+          className="flex h-full items-center gap-6 overflow-x-auto overflow-y-hidden [scrollbar-width:none] sm:gap-8 [&::-webkit-scrollbar]:hidden"
+          aria-label="Primary navigation"
+        >
           {NAV_ITEMS.map((item) => {
             const active = activeTab === item.id;
             return (
@@ -37,14 +40,14 @@ export function Header({ activeTab, onTabChange, onFetchNow, isFetching }: Heade
                 key={item.id}
                 type="button"
                 onClick={() => onTabChange(item.id)}
-                className={`relative cursor-pointer py-2 text-sm font-medium whitespace-nowrap shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-cyan-accent ${
+                className={`relative inline-flex h-full cursor-pointer items-center text-sm font-medium whitespace-nowrap shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-cyan-accent ${
                   active ? "text-ink" : "text-ink-muted hover:text-ink"
                 }`}
               >
                 {item.label}
                 <span
                   aria-hidden="true"
-                  className={`absolute inset-x-0 -bottom-[17px] h-[2px] bg-cyan-accent transition-opacity duration-200 ${
+                  className={`absolute inset-x-0 bottom-0 h-[2px] bg-cyan-accent transition-opacity duration-200 ${
                     active ? "opacity-100" : "opacity-0"
                   }`}
                 />
