@@ -5,12 +5,18 @@ import { WireView } from "./components/WireView";
 import { DeskView } from "./components/DeskView";
 import { QueueView, type QueueFilter } from "./components/QueueView";
 import { OpsView } from "./components/OpsView";
+import { AuthPages, type AuthRoute } from "./components/AuthPages";
+import { AccountView } from "./components/AccountView";
+import { AdminDashboardView } from "./components/AdminDashboardView";
 import {
+  ApiError,
   createStoryDossier,
   discoverNicheBriefs,
+  fetchAuthStatus,
   fetchNewsroomSnapshot,
   fetchPublicArticles,
   fetchStories,
+  logoutUser,
   removeStory,
   runStoryAgent,
   transitionStoryStatus,
@@ -22,6 +28,8 @@ import type {
   AgentManifest,
   AiMonitoringSummary,
   Article,
+  AuthStatus,
+  AuthUser,
   Category,
   FeedStatus,
   FetchLog,
@@ -51,8 +59,76 @@ const EMPTY_STATS: NewsroomStats = {
   isFetching: false,
 };
 
+type AppRoute =
+  | "edition"
+  | "login"
+  | "signup"
+  | "verify-otp"
+  | "forgot-password"
+  | "reset-password"
+  | "admin-setup"
+  | "account"
+  | "admin"
+  | "wire"
+  | "desk"
+  | "queue"
+  | "ops";
+
+const ADMIN_ROUTES: ReadonlySet<AppRoute> = new Set(["admin", "wire", "desk", "queue", "ops"]);
+const AUTH_ROUTES: ReadonlySet<AppRoute> = new Set([
+  "login",
+  "signup",
+  "verify-otp",
+  "forgot-password",
+  "reset-password",
+  "admin-setup",
+]);
+
+function parsePathname(pathname: string): AppRoute {
+  const clean = pathname.replace(/\/+$/, "") || "/";
+  switch (clean) {
+    case "/":
+    case "/edition":
+      return "edition";
+    case "/login":
+      return "login";
+    case "/signup":
+      return "signup";
+    case "/verify-otp":
+      return "verify-otp";
+    case "/forgot-password":
+      return "forgot-password";
+    case "/reset-password":
+      return "reset-password";
+    case "/admin-setup":
+      return "admin-setup";
+    case "/account":
+      return "account";
+    case "/admin":
+    case "/users":
+      return "admin";
+    case "/wire":
+      return "wire";
+    case "/desk":
+      return "desk";
+    case "/queue":
+      return "queue";
+    case "/ops":
+      return "ops";
+    default:
+      return "edition";
+  }
+}
+
 export default function App() {
-  const [activeTab, setActiveTab] = useState<NavTab>("wire");
+  const [route, setRoute] = useState<AppRoute>(() => parsePathname(window.location.pathname));
+
+  // Authentication state (never stored in localStorage; verified via HttpOnly cookie).
+  const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const currentUser = authStatus?.user ?? null;
+  const mustChangePassword = Boolean(currentUser?.mustChangePassword);
+  const isAdmin = currentUser?.role === "ADMIN" && !mustChangePassword;
 
   // Wire filters
   const [niche, setNiche] = useState<Niche | "All">("All");
@@ -60,7 +136,7 @@ export default function App() {
   const [category, setCategory] = useState<Category | "All">("All");
   const [search, setSearch] = useState("");
 
-  // Newsroom snapshot state
+  // Newsroom snapshot state (loaded strictly for ADMIN sessions)
   const [articles, setArticles] = useState<Article[]>([]);
   const [clusters, setClusters] = useState<StoryCluster[]>([]);
   const [feeds, setFeeds] = useState<FeedStatus[]>([]);
@@ -87,7 +163,69 @@ export default function App() {
   const [banner, setBanner] = useState<string | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
 
+  const navigate = useCallback((path: string, replace = false) => {
+    const targetRoute = parsePathname(path);
+    if (window.location.pathname !== path) {
+      if (replace) {
+        window.history.replaceState({}, "", path);
+      } else {
+        window.history.pushState({}, "", path);
+      }
+    }
+    setRoute(targetRoute);
+    setReaderMode(false);
+  }, []);
+
+  useEffect(() => {
+    const onPop = () => {
+      setRoute(parsePathname(window.location.pathname));
+      setReaderMode(false);
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+
+  const refreshAuth = useCallback(async () => {
+    try {
+      const status = await fetchAuthStatus();
+      setAuthStatus(status);
+    } catch {
+      setAuthStatus({
+        authenticated: false,
+        user: null,
+        adminExists: true,
+        bootstrapTokenRequired: false,
+        otpChannels: {
+          emailConfigured: false,
+          emailProvider: "none",
+          whatsappConfigured: false,
+          whatsappProvider: "none",
+        },
+      });
+    } finally {
+      setAuthLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshAuth();
+  }, [refreshAuth]);
+
+  const loadPublicEdition = useCallback(async () => {
+    try {
+      const pub = await fetchPublicArticles();
+      setPublished(pub);
+    } catch {
+      // Quiet retry on next interaction
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadPublicEdition();
+  }, [loadPublicEdition]);
+
   const loadSnapshot = useCallback(async () => {
+    if (!isAdmin) return;
     try {
       const snap = await fetchNewsroomSnapshot({ niche, region, category, search });
       setArticles(snap.articles);
@@ -100,13 +238,18 @@ export default function App() {
       setAiMonitoring(snap.aiMonitoring);
       setIsFetching(snap.stats.isFetching);
     } catch (err) {
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        await refreshAuth();
+        return;
+      }
       setBanner(err instanceof Error ? err.message : "Failed to load newsroom snapshot.");
     } finally {
       setIsLoadingWire(false);
     }
-  }, [niche, region, category, search]);
+  }, [isAdmin, niche, region, category, search, refreshAuth]);
 
   const loadStories = useCallback(async () => {
+    if (!isAdmin) return;
     try {
       const [all, pub] = await Promise.all([fetchStories(), fetchPublicArticles()]);
       setStories(all);
@@ -114,40 +257,107 @@ export default function App() {
     } catch {
       // Quiet retry on next action
     }
-  }, []);
+  }, [isAdmin]);
 
   useEffect(() => {
+    if (!isAdmin) {
+      setArticles([]);
+      setClusters([]);
+      setStories([]);
+      setSelectedIds([]);
+      setActiveStoryId(null);
+      return;
+    }
     void loadSnapshot();
-  }, [loadSnapshot]);
-
-  useEffect(() => {
     void loadStories();
-  }, [loadStories]);
+  }, [isAdmin, loadSnapshot, loadStories]);
 
-  // Poll gently while initial startup or manual ingestion runs.
+  // Redirect unauthorized visitors and Viewers away from admin routes to public /edition;
+  // force admins with temporary passwords to /account; gate /account behind /login.
   useEffect(() => {
+    if (authLoading) return;
+    if (ADMIN_ROUTES.has(route)) {
+      if (mustChangePassword) {
+        setBanner("Please change your temporary password before opening editorial tools.");
+        navigate("/account", true);
+        return;
+      }
+      if (!isAdmin) {
+        setBanner("Administrator sign-in is required to access editorial tools.");
+        navigate("/edition", true);
+        return;
+      }
+    }
+    if (!currentUser && route === "account") {
+      navigate("/login", true);
+    }
+  }, [authLoading, currentUser, isAdmin, mustChangePassword, route, navigate]);
+
+  // Poll gently while admin ingestion runs.
+  useEffect(() => {
+    if (!isAdmin) return;
     if (!isFetching && stats.totalArticles > 0) return;
     const timer = window.setInterval(() => {
       void loadSnapshot();
     }, 3500);
     return () => window.clearInterval(timer);
-  }, [isFetching, stats.totalArticles, loadSnapshot]);
+  }, [isAdmin, isFetching, stats.totalArticles, loadSnapshot]);
 
   // Poll stories live while an autonomous pipeline runs so Queue reflects each stage.
   useEffect(() => {
-    if (runningAgent !== "pipeline") return;
+    if (!isAdmin || runningAgent !== "pipeline") return;
     const timer = window.setInterval(() => {
       void loadStories();
     }, 4000);
     return () => window.clearInterval(timer);
-  }, [runningAgent, loadStories]);
+  }, [isAdmin, runningAgent, loadStories]);
 
-  // Refresh stories whenever navigating to Queue or Desk so Approval List stays current.
   useEffect(() => {
-    if (activeTab === "queue" || activeTab === "desk") {
+    if (isAdmin && (route === "queue" || route === "desk")) {
       void loadStories();
     }
-  }, [activeTab, loadStories]);
+  }, [isAdmin, route, loadStories]);
+
+  const handleAuthenticated = (user: AuthUser) => {
+    setAuthStatus((prev) => ({
+      authenticated: true,
+      user,
+      adminExists: user.role === "ADMIN" ? true : (prev?.adminExists ?? true),
+      bootstrapTokenRequired: prev?.bootstrapTokenRequired ?? false,
+      otpChannels: prev?.otpChannels ?? {
+        emailConfigured: false,
+        emailProvider: "none",
+        whatsappConfigured: false,
+        whatsappProvider: "none",
+      },
+    }));
+    setBanner(
+      user.mustChangePassword
+        ? "Temporary password verified. Please set a new password to unlock the Admin Dashboard."
+        : null
+    );
+    if (user.mustChangePassword) {
+      navigate("/account", true);
+    } else {
+      navigate(user.role === "ADMIN" ? "/admin" : "/edition", true);
+    }
+  };
+
+  const handleLogout = async () => {
+    try {
+      await logoutUser();
+    } catch {
+      // Clear client state even if session already expired.
+    }
+    setAuthStatus((prev) => (prev ? { ...prev, authenticated: false, user: null } : null));
+    setArticles([]);
+    setClusters([]);
+    setStories([]);
+    setSelectedIds([]);
+    setActiveStoryId(null);
+    setBanner("Signed out securely.");
+    navigate("/edition", true);
+  };
 
   const handleFetchNow = async (force = false) => {
     setIsFetching(true);
@@ -175,7 +385,7 @@ export default function App() {
       const story = await createStoryDossier({ clusterId: cluster.id });
       setStories((prev) => [story, ...prev.filter((s) => s.id !== story.id)]);
       setActiveStoryId(story.id);
-      setActiveTab("desk");
+      navigate("/desk");
       void loadSnapshot();
     } catch (err) {
       setBanner(err instanceof Error ? err.message : "Could not open cluster dossier.");
@@ -216,7 +426,7 @@ export default function App() {
       setStories((prev) => [story, ...prev.filter((s) => s.id !== story.id)]);
       setActiveStoryId(story.id);
       setSelectedIds([]);
-      setActiveTab("desk");
+      navigate("/desk");
       void loadSnapshot();
     } catch (err) {
       setBanner(err instanceof Error ? err.message : "Could not open source dossier.");
@@ -253,7 +463,7 @@ export default function App() {
       setActiveStoryId(story.id);
       setSelectedIds([]);
       setQueueFilter("review");
-      setActiveTab("queue");
+      navigate("/queue");
 
       const res = await runStoryAgent(story.id, "pipeline");
       setStories((prev) => prev.map((s) => (s.id === res.story.id ? res.story : s)));
@@ -280,7 +490,7 @@ export default function App() {
     setRunningAgent("pipeline");
     setSelectedIds([]);
     setQueueFilter("review");
-    setActiveTab("queue");
+    navigate("/queue");
 
     let completed = 0;
     const failed: string[] = [];
@@ -347,7 +557,7 @@ export default function App() {
         const story = created[0];
         setStories((prev) => [story, ...prev.filter((s) => s.id !== story.id)]);
         setActiveStoryId(story.id);
-        setActiveTab("desk");
+        navigate("/desk");
         setBanner(
           `${story.niche} Research Agent submitted a brief and Chief Editor ranked it "${
             story.editorRanking?.priorityTier || "queued"
@@ -385,7 +595,12 @@ export default function App() {
     try {
       const updated = await transitionStoryStatus(storyId, status, note);
       setStories((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
-      if (status === "approved" || status === "scheduled" || status === "published" || status === "updated") {
+      if (
+        status === "approved" ||
+        status === "scheduled" ||
+        status === "published" ||
+        status === "updated"
+      ) {
         const doneIds = new Set(updated.sourceArticleIds);
         setSelectedIds((prev) => prev.filter((id) => !doneIds.has(id)));
       }
@@ -433,7 +648,12 @@ export default function App() {
     }
     setTransitioningStoryId(null);
     setTransitioningStatus(null);
-    if (status === "approved" || status === "scheduled" || status === "published" || status === "updated") {
+    if (
+      status === "approved" ||
+      status === "scheduled" ||
+      status === "published" ||
+      status === "updated"
+    ) {
       const doneIds = new Set<string>();
       for (const sid of storyIds) {
         const st = stories.find((s) => s.id === sid);
@@ -468,10 +688,23 @@ export default function App() {
   };
 
   const activeStory = stories.find((s) => s.id === activeStoryId) ?? null;
+  const headerActiveTab: NavTab =
+    route === "admin" ||
+    route === "edition" ||
+    route === "wire" ||
+    route === "desk" ||
+    route === "queue" ||
+    route === "ops" ||
+    route === "account"
+      ? route
+      : "edition";
+
+  const isAuthPage = AUTH_ROUTES.has(route);
+  const isAdminRoute = ADMIN_ROUTES.has(route);
 
   return (
     <div className="min-h-screen bg-paper text-ink">
-      {readerMode ? (
+      {isAdmin && readerMode ? (
         <header className="sticky top-0 z-30 border-b border-rule bg-paper/95 backdrop-blur-sm">
           <div className="mx-auto flex h-16 max-w-[1360px] items-center justify-between gap-6 px-6 lg:px-10">
             <span className="font-sans text-lg font-semibold tracking-[0.22em] text-ink whitespace-nowrap">
@@ -488,11 +721,9 @@ export default function App() {
         </header>
       ) : (
         <Header
-          activeTab={activeTab}
-          onTabChange={(t) => {
-            setActiveTab(t);
-            setReaderMode(false);
-          }}
+          activeTab={headerActiveTab}
+          user={currentUser}
+          onNavigatePath={(path) => navigate(path)}
           onFetchNow={() => void handleFetchNow(false)}
           isFetching={isFetching}
         />
@@ -512,23 +743,51 @@ export default function App() {
           </div>
         )}
 
-        {(activeTab === "edition" || readerMode) && (
-          <EditionView
-            published={published}
-            readerMode={readerMode}
-            onToggleReaderMode={() => setReaderMode((v) => !v)}
-            onGoToWire={() => {
-              setReaderMode(false);
-              setActiveTab("wire");
-            }}
-            onGoToQueue={() => {
-              setReaderMode(false);
-              setActiveTab("queue");
-            }}
+        {/* Auth Pages (/login, /signup, /verify-otp, /forgot-password, /reset-password, /admin-setup) */}
+        {!readerMode && isAuthPage && (
+          <AuthPages
+            mode={route as AuthRoute}
+            authStatus={authStatus}
+            onNavigate={(path) => navigate(path)}
+            onAuthenticated={handleAuthenticated}
+            onRefreshAuth={refreshAuth}
           />
         )}
 
-        {!readerMode && activeTab === "wire" && (
+        {/* Authenticated Account Page */}
+        {!readerMode && route === "account" && currentUser && (
+          <AccountView
+            user={currentUser}
+            onUserUpdated={(updated) =>
+              setAuthStatus((prev) => (prev ? { ...prev, user: updated } : null))
+            }
+            onLogout={handleLogout}
+            onGoToAdmin={() => navigate("/admin")}
+          />
+        )}
+
+        {/* Public Edition */}
+        {((!isAuthPage && !isAdminRoute && route !== "account") || (isAdmin && readerMode)) && (
+          <EditionView
+            published={published}
+            readerMode={isAdmin && readerMode}
+            isAdmin={isAdmin}
+            onToggleReaderMode={isAdmin ? () => setReaderMode((v) => !v) : undefined}
+            onGoToWire={() => navigate(isAdmin ? "/wire" : "/login")}
+            onGoToQueue={() => navigate(isAdmin ? "/queue" : "/login")}
+          />
+        )}
+
+        {/* Admin Dashboard (/admin) */}
+        {!readerMode && route === "admin" && isAdmin && currentUser && (
+          <AdminDashboardView
+            currentAdmin={currentUser}
+            onNavigateTab={(tab) => navigate(`/${tab}`)}
+          />
+        )}
+
+        {/* Admin Wire (/wire) */}
+        {!readerMode && route === "wire" && isAdmin && (
           <WireView
             articles={articles}
             clusters={clusters}
@@ -562,7 +821,8 @@ export default function App() {
           />
         )}
 
-        {!readerMode && activeTab === "desk" && (
+        {/* Admin Desk (/desk) */}
+        {!readerMode && route === "desk" && isAdmin && (
           <DeskView
             activeStory={activeStory}
             stories={stories}
@@ -582,14 +842,15 @@ export default function App() {
           />
         )}
 
-        {!readerMode && activeTab === "queue" && (
+        {/* Admin Queue (/queue) */}
+        {!readerMode && route === "queue" && isAdmin && (
           <QueueView
             stories={stories}
             filter={queueFilter}
             onFilterChange={setQueueFilter}
             onOpenStory={(id) => {
               setActiveStoryId(id);
-              setActiveTab("desk");
+              navigate("/desk");
               setAiError(null);
             }}
             onTransition={handleTransition}
@@ -600,7 +861,8 @@ export default function App() {
           />
         )}
 
-        {!readerMode && activeTab === "ops" && (
+        {/* Admin Ops (/ops) */}
+        {!readerMode && route === "ops" && isAdmin && (
           <OpsView
             agents={agents}
             agentLogs={agentLogs}

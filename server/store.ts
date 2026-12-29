@@ -131,7 +131,7 @@ class NewsroomStore {
       return;
     }
     // Minimal inline safety fallback if schema.sql is absent.
-    this.sqlite.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
+    this.sqlite.exec("PRAGMA journal_mode = DELETE; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000;");
   }
 
   private seedFeedsIfMissing(): void {

@@ -9,6 +9,7 @@ interface EditionViewProps {
   onGoToQueue: () => void;
   readerMode?: boolean;
   onToggleReaderMode?: () => void;
+  isAdmin?: boolean;
 }
 
 export function EditionView({
@@ -17,6 +18,7 @@ export function EditionView({
   onGoToQueue,
   readerMode = false,
   onToggleReaderMode,
+  isAdmin = false,
 }: EditionViewProps) {
   const [niche, setNiche] = useState<Niche | "All">("All");
   const [search, setSearch] = useState("");
@@ -217,7 +219,7 @@ export function EditionView({
             />
           </div>
 
-          {onToggleReaderMode && !readerMode && (
+          {isAdmin && onToggleReaderMode && !readerMode && (
             <button
               type="button"
               onClick={onToggleReaderMode}
@@ -235,25 +237,28 @@ export function EditionView({
           <h2 className="font-serif text-2xl font-medium text-ink">No articles published yet</h2>
           <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-ink-muted">
             Every story goes through editorial review and source verification before appearing here.
-            Open a story from the Wire or approve a ready draft in the Queue to publish your first
-            edition.
+            {isAdmin
+              ? " Open a story from the Wire or approve a ready draft in the Queue to publish your first edition."
+              : " Check back shortly as new verified financial briefings are published."}
           </p>
-          <div className="mt-6 flex items-center justify-center gap-3">
-            <button
-              type="button"
-              onClick={onGoToWire}
-              className="cursor-pointer rounded-md bg-lapis px-4 py-2 text-xs font-medium text-white hover:bg-lapis-hover"
-            >
-              Browse Wire Clusters
-            </button>
-            <button
-              type="button"
-              onClick={onGoToQueue}
-              className="cursor-pointer rounded-md border border-rule-strong bg-surface px-4 py-2 text-xs font-medium text-ink hover:bg-paper"
-            >
-              Open Editorial Queue
-            </button>
-          </div>
+          {isAdmin && (
+            <div className="mt-6 flex items-center justify-center gap-3">
+              <button
+                type="button"
+                onClick={onGoToWire}
+                className="cursor-pointer rounded-md bg-lapis px-4 py-2 text-xs font-medium text-white hover:bg-lapis-hover"
+              >
+                Browse Wire Clusters
+              </button>
+              <button
+                type="button"
+                onClick={onGoToQueue}
+                className="cursor-pointer rounded-md border border-rule-strong bg-surface px-4 py-2 text-xs font-medium text-ink hover:bg-paper"
+              >
+                Open Editorial Queue
+              </button>
+            </div>
+          )}
         </div>
       ) : (
         <div className="space-y-10">

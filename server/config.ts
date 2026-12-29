@@ -1,16 +1,36 @@
+import fs from "fs";
 import path from "path";
+import { fileURLToPath } from "url";
 import type { AgentManifest, Category, FeedConfig, Niche } from "../src/lib/types.ts";
 
-export const DATA_DIR = path.resolve(process.cwd(), "data");
-export const SQLITE_DB_FILE = path.resolve(
-  process.env.NEWSROOM_SQLITE_FILE ?? path.join(DATA_DIR, "newsroom.db")
-);
-export const SCHEMA_FILE = path.resolve(
-  process.cwd(),
-  "intelligence",
-  "database",
-  "schema.sql"
-);
+export const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+export const DATA_DIR = path.join(PROJECT_ROOT, "data");
+const DEFAULT_SQLITE_DB_FILE = path.join(DATA_DIR, "newsroom.db");
+
+function resolveSqliteDbFile(): string {
+  const raw = process.env.NEWSROOM_SQLITE_FILE?.trim();
+  const candidate = raw
+    ? path.isAbsolute(raw)
+      ? path.resolve(raw)
+      : path.resolve(PROJECT_ROOT, raw)
+    : DEFAULT_SQLITE_DB_FILE;
+
+  const candidateDir = path.dirname(candidate);
+  try {
+    fs.mkdirSync(candidateDir, { recursive: true });
+    fs.accessSync(candidateDir, fs.constants.W_OK);
+    return candidate;
+  } catch {
+    if (candidate !== DEFAULT_SQLITE_DB_FILE) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+      return DEFAULT_SQLITE_DB_FILE;
+    }
+    throw new Error(`SQLite data directory is not writable: ${candidateDir}`);
+  }
+}
+
+export const SQLITE_DB_FILE = resolveSqliteDbFile();
+export const SCHEMA_FILE = path.join(PROJECT_ROOT, "intelligence", "database", "schema.sql");
 export const DB_FILE = path.join(DATA_DIR, "newsroom.json");
 export const LEGACY_DB_FILE = path.join(DATA_DIR, "financial_news.json");
 export const COMPANY_MASTER_FILE = path.join(DATA_DIR, "company_master.json");

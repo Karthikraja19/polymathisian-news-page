@@ -376,3 +376,65 @@ export interface NewsroomSnapshot {
   agentLogs: AgentExecutionLog[];
   aiMonitoring?: AiMonitoringSummary;
 }
+
+export type UserRole = "VIEWER" | "ADMIN";
+export type AccountStatus = "pending_verification" | "active" | "suspended";
+
+export interface AuthUser {
+  id: string;
+  fullName: string;
+  email: string | null;
+  mobile: string | null;
+  role: UserRole;
+  emailVerified: boolean;
+  mobileVerified: boolean;
+  accountStatus: AccountStatus;
+  mfaEnabled: boolean;
+  mustChangePassword: boolean;
+  lastLoginAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OtpChannels {
+  emailConfigured: boolean;
+  emailProvider: "resend" | "smtp" | "none";
+  whatsappConfigured: boolean;
+  whatsappProvider: "meta_cloud" | "none";
+}
+
+export interface AuthStatus {
+  authenticated: boolean;
+  user: AuthUser | null;
+  adminExists: boolean;
+  bootstrapTokenRequired: boolean;
+  otpChannels: OtpChannels;
+}
+
+export interface AdminUserStats {
+  totalUsers: number;
+  viewers: number;
+  admins: number;
+  activeUsers: number;
+  pendingUsers: number;
+  suspendedUsers: number;
+}
+
+export interface AuthAuditLog {
+  id: string;
+  userId: string | null;
+  eventType: string;
+  actorRole: string | null;
+  identifierHint: string | null;
+  ipAddress: string | null;
+  outcome: "ok" | "denied" | "error";
+  detail: string;
+  createdAt: string;
+}
+
+export interface AdminOverview {
+  newsroom: NewsroomStats;
+  users: AdminUserStats;
+  recentAudit: AuthAuditLog[];
+}
+

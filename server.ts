@@ -10,7 +10,7 @@ import type {
   StoryRecord,
   StoryStatus,
 } from "./src/lib/types.ts";
-import { CATEGORIES, FETCH_INTERVAL_MINUTES, MAX_AUTO_REVISIONS } from "./server/config.ts";
+import { CATEGORIES, FETCH_INTERVAL_MINUTES, MAX_AUTO_REVISIONS, PROJECT_ROOT } from "./server/config.ts";
 import { fetchAllFeeds } from "./server/rss.ts";
 import { store } from "./server/store.ts";
 import {
@@ -23,6 +23,9 @@ import {
   runResearchAgent,
   runSeoAgent,
 } from "./server/local-ai.ts";
+import { attachSession, getClientIp, requireAdmin, requireCsrfGuard } from "./server/auth-middleware.ts";
+import { registerAuthRoutes } from "./server/auth-routes.ts";
+import { authStore } from "./server/auth-store.ts";
 
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === "production";
@@ -124,7 +127,13 @@ function createStoryFromSources(params: {
 
 async function createServer() {
   const app = express();
+  app.set("trust proxy", 1);
   app.use(express.json({ limit: "2mb" }));
+  app.use(attachSession);
+  app.use(requireCsrfGuard);
+
+  // ── Authentication & Admin User Management API ────────────────────────
+  registerAuthRoutes(app);
 
   // ── Public Reader Portal API ──────────────────────────────────────────
 
@@ -148,7 +157,7 @@ async function createServer() {
 
   // ── Newsroom Wire, Clusters & Operations API ──────────────────────────
 
-  app.get("/api/newsroom", (req, res) => {
+  app.get("/api/newsroom", requireAdmin, (req, res) => {
     const niche = (req.query.niche as Niche | "All" | undefined) ?? "All";
     const region = (req.query.region as Region | "All" | undefined) ?? "All";
     const category = (req.query.category as Category | "All" | undefined) ?? "All";
@@ -166,7 +175,7 @@ async function createServer() {
     });
   });
 
-  app.post("/api/feeds/fetch", async (req, res) => {
+  app.post("/api/feeds/fetch", requireAdmin, async (req, res) => {
     try {
       const force = Boolean((req.body as { force?: boolean } | undefined)?.force);
       const log = await fetchAllFeeds("manual", force);
@@ -183,7 +192,7 @@ async function createServer() {
 
   // ── Local-First AI Services Health & Job Queue ───────────────────────
 
-  app.get("/api/system/local-status", async (_req, res) => {
+  app.get("/api/system/local-status", requireAdmin, async (_req, res) => {
     try {
       const status = await getLocalServiceStatus();
       res.json(status);
@@ -195,7 +204,7 @@ async function createServer() {
 
   // ── Autonomous Niche Brief Discovery ──────────────────────────────────
 
-  app.post("/api/newsroom/discover-briefs", async (req, res) => {
+  app.post("/api/newsroom/discover-briefs", requireAdmin, async (req, res) => {
     const body = req.body as { niche?: Niche | "All"; maxStories?: number };
     const limit = Math.min(Math.max(Number(body.maxStories || 1), 1), 3);
     const candidates = store
@@ -245,11 +254,11 @@ async function createServer() {
 
   // ── Stories & FSM Lifecycle API ───────────────────────────────────────
 
-  app.get("/api/stories", (_req, res) => {
+  app.get("/api/stories", requireAdmin, (_req, res) => {
     res.json({ stories: store.getStories() });
   });
 
-  app.post("/api/stories", (req, res) => {
+  app.post("/api/stories", requireAdmin, (req, res) => {
     try {
       const body = req.body as {
         articleIds?: string[];
@@ -303,7 +312,7 @@ async function createServer() {
     }
   });
 
-  app.post("/api/stories/:id/agents/:agent", async (req, res) => {
+  app.post("/api/stories/:id/agents/:agent", requireAdmin, async (req, res) => {
     const story = store.getStoryById(req.params.id);
     if (!story) {
       res.status(404).json({ error: "Story dossier not found." });
@@ -398,7 +407,7 @@ async function createServer() {
     }
   });
 
-  app.patch("/api/stories/:id/transition", (req, res) => {
+  app.patch("/api/stories/:id/transition", requireAdmin, (req, res) => {
     const story = store.getStoryById(req.params.id);
     if (!story) {
       res.status(404).json({ error: "Story not found." });
@@ -476,23 +485,42 @@ async function createServer() {
       human_review: "Returned to human review queue",
     };
 
+    const adminName = req.auth?.user.fullName || "admin";
     store.appendStoryEvent(story, {
       type: eventTypeMap[body.status] ?? "status_change",
       actor: "human_editor",
-      summary: summaryMap[body.status] ?? `Status set to ${body.status}`,
+      summary: `${summaryMap[body.status] ?? `Status set to ${body.status}`} (${adminName})`,
       note,
     });
 
     store.saveStory(story);
+    authStore.appendAuditLog({
+      userId: req.auth?.userId ?? null,
+      eventType: `editorial_${body.status}`,
+      actorRole: req.auth?.role ?? "ADMIN",
+      ipAddress: getClientIp(req),
+      userAgent: req.headers["user-agent"] ?? null,
+      outcome: "ok",
+      detail: `story=${story.id}`,
+    });
     res.json({ story });
   });
 
-  app.delete("/api/stories/:id", (req, res) => {
+  app.delete("/api/stories/:id", requireAdmin, (req, res) => {
     const ok = store.deleteStory(req.params.id);
     if (!ok) {
       res.status(404).json({ error: "Story not found." });
       return;
     }
+    authStore.appendAuditLog({
+      userId: req.auth?.userId ?? null,
+      eventType: "editorial_story_deleted",
+      actorRole: req.auth?.role ?? "ADMIN",
+      ipAddress: getClientIp(req),
+      userAgent: req.headers["user-agent"] ?? null,
+      outcome: "ok",
+      detail: `story=${req.params.id}`,
+    });
     res.json({ ok: true });
   });
 
@@ -506,7 +534,7 @@ async function createServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(process.cwd(), "dist");
+    const distDir = path.join(PROJECT_ROOT, "dist");
     if (fs.existsSync(distDir)) {
       app.use(express.static(distDir));
       app.get("*", (_req, res) => {

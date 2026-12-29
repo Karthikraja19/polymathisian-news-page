@@ -1,7 +1,8 @@
--- POLYMATHISIAN V2 — Shared SQLite Schema (WAL mode, FTS5 enabled)
+-- POLYMATHISIAN V2 — Shared SQLite Schema (FTS5 enabled)
 -- Accessed by both Node.js (node:sqlite DatabaseSync) and Python (sqlite3).
 
-PRAGMA journal_mode = WAL;
+PRAGMA journal_mode = DELETE;
+PRAGMA synchronous = FULL;
 PRAGMA foreign_keys = ON;
 PRAGMA busy_timeout = 5000;
 
@@ -239,3 +240,98 @@ CREATE TABLE IF NOT EXISTS metadata (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+
+-- ── Authentication, Sessions, OTP, Reset & Audit Tables ─────────────────────
+
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY,
+  full_name TEXT NOT NULL,
+  email TEXT UNIQUE,
+  mobile TEXT UNIQUE,
+  password_hash TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'VIEWER' CHECK (role IN ('VIEWER', 'ADMIN')),
+  email_verified INTEGER NOT NULL DEFAULT 0,
+  mobile_verified INTEGER NOT NULL DEFAULT 0,
+  account_status TEXT NOT NULL DEFAULT 'pending_verification' CHECK (account_status IN ('pending_verification', 'active', 'suspended')),
+  mfa_enabled INTEGER NOT NULL DEFAULT 0,
+  mfa_secret_enc TEXT,
+  must_change_password INTEGER NOT NULL DEFAULT 0,
+  failed_login_attempts INTEGER NOT NULL DEFAULT 0,
+  locked_until TEXT,
+  last_login_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  CHECK (email IS NOT NULL OR mobile IS NOT NULL)
+);
+
+CREATE INDEX IF NOT EXISTS idx_users_role ON users(role, account_status);
+CREATE INDEX IF NOT EXISTS idx_users_created ON users(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS authentication_sessions (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  role TEXT NOT NULL CHECK (role IN ('VIEWER', 'ADMIN')),
+  mfa_verified INTEGER NOT NULL DEFAULT 0,
+  ip_address TEXT,
+  user_agent TEXT,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  revoked_at TEXT,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON authentication_sessions(user_id, revoked_at);
+CREATE INDEX IF NOT EXISTS idx_auth_sessions_expires ON authentication_sessions(expires_at);
+
+CREATE TABLE IF NOT EXISTS otp_challenges (
+  id TEXT PRIMARY KEY,
+  user_id TEXT,
+  channel TEXT NOT NULL CHECK (channel IN ('email', 'whatsapp', 'totp')),
+  destination TEXT NOT NULL,
+  purpose TEXT NOT NULL CHECK (purpose IN ('signup_verify', 'password_reset', 'admin_mfa')),
+  code_hash TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  max_attempts INTEGER NOT NULL DEFAULT 5,
+  consumed_at TEXT,
+  expires_at TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_otp_lookup ON otp_challenges(destination, purpose, consumed_at, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_otp_user ON otp_challenges(user_id, purpose, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS password_reset_requests (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  channel TEXT NOT NULL CHECK (channel IN ('email', 'whatsapp')),
+  destination TEXT NOT NULL,
+  challenge_id TEXT,
+  reset_token_hash TEXT,
+  verified_at TEXT,
+  completed_at TEXT,
+  expires_at TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  FOREIGN KEY (challenge_id) REFERENCES otp_challenges(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_pwd_reset_user ON password_reset_requests(user_id, completed_at, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS authentication_audit_logs (
+  id TEXT PRIMARY KEY,
+  user_id TEXT,
+  event_type TEXT NOT NULL,
+  actor_role TEXT,
+  identifier_hint TEXT,
+  ip_address TEXT,
+  user_agent TEXT,
+  outcome TEXT NOT NULL CHECK (outcome IN ('ok', 'denied', 'error')),
+  detail TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_auth_audit_created ON authentication_audit_logs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_auth_audit_user ON authentication_audit_logs(user_id, created_at DESC);
+
